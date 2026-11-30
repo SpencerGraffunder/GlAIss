@@ -106,6 +106,85 @@ def test_control_lock_and_inflight_guards(tmp_path, monkeypatch):
     assert unload_without_force["error"]["code"] == "request_inflight"
 
 
+def test_control_job_busy_reject_leaves_no_zombie(tmp_path, monkeypatch):
+    """A rejected (busy) submit must NOT register a job: 2026-11-30 an
+    orphan 'queued' job kept active() non-empty and disabled the Models tab
+    forever. Also pins that the run task executes (referenced create_task)."""
+    _, m = make_monitor(tmp_path, monkeypatch)
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def slow(job):
+            await gate.wait()
+            return {"ok": True}
+
+        first = await m.control.start("unload", "Text A", {}, slow)
+        busy = await m.control.start("unload", "Text A", {}, slow)
+        return gate, first, busy
+
+    async def run_it():
+        gate, first, busy = await scenario()
+        assert "job" in first, first
+        assert busy.get("error", {}).get("code") == "control_busy"
+        assert len(m.control.jobs) == 1, "busy reject must not leave an orphan job"
+        await asyncio.sleep(0.05)
+        job = next(iter(m.control.jobs.values()))
+        assert job.status == "running", "task must actually execute (GC'd task regression)"
+        gate.set()
+        await asyncio.sleep(0.05)
+        assert job.status == "succeeded"
+        assert m.control.active() == []
+
+    asyncio.run(run_it())
+
+
+def test_zombie_control_jobs_are_reaped(tmp_path, monkeypatch):
+    """Queued-forever (lost task) and over-deadline running jobs must flip to
+    failed the moment anyone asks for active(), never gating control again."""
+    import time as _time
+
+    _, m = make_monitor(tmp_path, monkeypatch)
+    stranded = m.control.new_job("unload", "DeepSeek V4.1 Flash", {})
+    stranded.created_at = _time.time() - 3600  # queued, never started
+    overrun = m.control.new_job("load", "Text A", {})
+    overrun.status = "running"
+    overrun.started_at = _time.time() - 4000  # past the load deadline
+    assert m.control.active() == []
+    assert stranded.status == "failed" and "never started" in stranded.error
+    assert overrun.status == "failed" and "deadline" in overrun.error
+
+
+def test_zombie_control_job_clears_from_snapshot(tmp_path, monkeypatch):
+    """No click required: the periodic snapshot itself must clear zombies."""
+    import time as _time
+
+    _, m = make_monitor(tmp_path, monkeypatch)
+
+    async def fake_waitroom():
+        return {"loaded_model": None, "inflight": 0, "waiting": []}
+
+    async def fake_running():
+        return {"running": []}, None
+
+    async def fake_registry():
+        return m.registry_models, None
+
+    monkeypatch.setattr(collectors, "waitroom_snapshot", fake_waitroom)
+    monkeypatch.setattr(collectors, "llama_swap_running", fake_running)
+    monkeypatch.setattr(collectors, "registry_models", fake_registry)
+
+    async def scenario():
+        zombie = m.control.new_job("unload", "DeepSeek V4.1 Flash", {})
+        zombie.created_at = _time.time() - 3600
+        snap = await m.snapshot()
+        return snap
+
+    snap = asyncio.run(scenario())
+    assert snap["control"]["jobs"][0]["status"] == "failed"
+    assert "reaped" in (snap["control"]["jobs"][0]["error"] or "")
+
+
 def test_event_endpoint_feeds_journal_and_hub(tmp_path, monkeypatch):
     class FakeHub:
         def __init__(self):

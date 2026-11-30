@@ -175,6 +175,7 @@ class ControlManager:
     def __init__(self, monitor: "Monitor"):
         self.monitor = monitor
         self.jobs: Dict[str, ControlJob] = {}
+        self._tasks: "set[asyncio.Task]" = set()  # strong refs for fire-and-forget
 
     async def broadcast(self, msg: Dict[str, Any]) -> None:
         hub = self.monitor.hub()
@@ -184,7 +185,50 @@ class ControlManager:
             except Exception:
                 pass
 
+    # A queued job that never started (lost task) or a running job past its
+    # action deadline must NEVER linger: `active()` gates every control call,
+    # so one zombie job disables the whole Models tab forever. Deadlines cover
+    # the longest legit action: load runs swap-to.sh with a 2400s subprocess
+    # timeout (+900s media health probe), unload is http 30s + 30x1s polling.
+    QUEUED_DEADLINE_S = 60.0
+    RUNNING_DEADLINE_S = {"load": 3480.0, "unload": 180.0}
+    DEFAULT_RUNNING_DEADLINE_S = 600.0
+
+    def reap_stale(self) -> List[ControlJob]:
+        """Mark zombie jobs failed; returns the ones it flipped (for broadcast)."""
+        now = time.time()
+        reaped: List[ControlJob] = []
+        for j in self.jobs.values():
+            if j.status == "queued" and now - j.created_at > self.QUEUED_DEADLINE_S:
+                j.status, j.finished_at = "failed", now
+                j.error = "job never started within its deadline — reaped as stale"
+                reaped.append(j)
+            elif j.status == "running" and j.started_at:
+                limit = self.RUNNING_DEADLINE_S.get(j.action, self.DEFAULT_RUNNING_DEADLINE_S)
+                if now - j.started_at > limit:
+                    j.status, j.finished_at = "failed", now
+                    j.error = f"job exceeded its {limit:.0f}s deadline — reaped as stale"
+                    reaped.append(j)
+        if reaped:
+            for j in reaped:
+                self._broadcast_soon({"type": "control_job", "job": j.as_dict()})
+        return reaped
+
+    def _broadcast_soon(self, msg: Dict[str, Any]) -> None:
+        # Fire-and-forget but REFERENCED: an unreferenced create_task can be
+        # garbage-collected before its first step (that is exactly how two
+        # unload jobs got stranded 'queued' on 2026-11-30 and locked the
+        # Models tab). The set holds it alive; done-callback releases it.
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # no running loop (sync/test context): status flip is enough
+            return
+        task = loop.create_task(self.broadcast(msg))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     def active(self) -> List[ControlJob]:
+        self.reap_stale()
         return [j for j in self.jobs.values() if j.status in {"queued", "running"}]
 
     def get_catalog_model(self, value: str) -> Optional[Dict[str, Any]]:
@@ -206,9 +250,12 @@ class ControlManager:
         self.jobs[job.id] = job
         return job
 
-    async def start(self, job: ControlJob, coro_factory) -> Dict[str, Any]:
+    async def start(self, action: str, model: Optional[str], detail: Optional[Dict[str, Any]], coro_factory) -> Dict[str, Any]:
+        # Busy-check BEFORE creating the job: creating first and rejecting after
+        # left an orphan 'queued' job that kept `active()` non-empty forever.
         if self.active():
             return {"error": {"code": "control_busy", "message": "another manual model-control job is already running"}}
+        job = self.new_job(action, model, detail)
 
         async def _run() -> None:
             job.status = "running"
@@ -227,7 +274,9 @@ class ControlManager:
                 await self.broadcast({"type": "control_job", "job": job.as_dict()})
                 await self.monitor.refresh_now(force=True)
 
-        asyncio.create_task(_run())
+        task = asyncio.create_task(_run())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
         return {"job": job.as_dict()}
 
     async def load(self, model: str, lock_after_load: bool = False, force_kill_generation: bool = False) -> Dict[str, Any]:
@@ -265,7 +314,7 @@ class ControlManager:
                 state.write_lock(catalog_name, unit=unit or "", kind=kind, reason="manual load and lock", by="glaiss")
             return {"catalog_model": catalog_name, "unit": unit, "kind": kind}
 
-        return await self.start(self.new_job("load", catalog_name, {"force_kill_generation": force_kill_generation}), _do)
+        return await self.start("load", catalog_name, {"force_kill_generation": force_kill_generation}, _do)
 
     async def unload(self, model: str, force: bool = False, break_lock: bool = False) -> Dict[str, Any]:
         model_entry = self.get_catalog_model(model)
@@ -306,7 +355,7 @@ class ControlManager:
                 await asyncio.sleep(1)
             return {"unload_api": result, "catalog_model": catalog_name}
 
-        return await self.start(self.new_job("unload", catalog_name, {"force": force, "break_lock": break_lock}), _do)
+        return await self.start("unload", catalog_name, {"force": force, "break_lock": break_lock}, _do)
 
     async def lock(self, model: str, load_if_needed: bool = True) -> Dict[str, Any]:
         model_entry = self.get_catalog_model(model)
@@ -517,6 +566,10 @@ class Monitor:
         gpu_cards = engine.get("gpu_cards") or C.nvidia_gpu_cards(gpus)
         pcie_rx_mb = engine.get("pcie_rx_mb")
         pcie_tx_mb = engine.get("pcie_tx_mb")
+
+        # Reap on every snapshot too: a zombie control job must clear from the
+        # page on the next refresh even if nobody clicks anything.
+        self.control.reap_stale()
 
         snap = {
             "time": now,
