@@ -16,12 +16,12 @@ DEFAULT_UNITS = [
     "whisper-server",
     "whisper-shim",
     "model-waitroom",
-    "strata-dsv41",
+    "xolotl-dsv41",
 ]
 
 DISPLAY_FOR_UNIT = {
     "comfyui": "comfy-ui",
-    "strata-dsv41": "strata-dsv41.service",
+    "xolotl-dsv41": "xolotl-dsv41.service",
 }
 
 

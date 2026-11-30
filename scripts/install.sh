@@ -6,7 +6,7 @@
 #   scripts/install.sh waitroom  # install/waitroom code and unit (restarts routing)
 #   scripts/install.sh all       # both
 #
-# Safety: model units (strata31, llama-qwen, comfyui, strata-dsv41) are never
+# Safety: model units (strata31, llama-qwen, comfyui, xolotl-dsv41) are never
 # touched. waitroom restarts only model-waitroom, which can pause a routing
 # decision briefly; use --no-restart to stage without restarting.
 set -euo pipefail

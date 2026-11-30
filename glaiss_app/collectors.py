@@ -52,14 +52,14 @@ SERVICE_ROWS: List[Tuple[str, str, Optional[str]]] = [
     ("whisper-server", "whisper-server", "Whisper.cpp GPU STT"),
     ("whisper-shim", "whisper-shim", "OpenAI STT shim"),
     ("model-waitroom", "model-waitroom", "llpc model waitroom"),
-    ("strata-dsv41.service", "strata-dsv41", "Strata DeepSeek V4.1"),
+    ("xolotl-dsv41.service", "xolotl-dsv41", "Xolotl DeepSeek V4.1"),
     ("llama-server", None, "llama-server process under llama-qwen"),
 ]
 
 MODEL_PORTS = {
     "strata31": 8085,
     "llama-qwen": 8086,
-    "strata-dsv41": 8087,
+    "xolotl-dsv41": 8087,
     "comfyui": 8188,
 }
 

@@ -96,7 +96,7 @@ trusted VPN network (in practice: Cloudflare Access on
   live rates read from the cards, the Models tab, or the Metrics chart.
 - Per-service rows matching the standard llpc journal command:
 
-  `journalctl -u strata31 -u llama-qwen -u comfy-ui -u llama-swap -u whisper-server -u whisper-shim -u model-waitroom -u strata-dsv41.service -u llama-server`
+  `journalctl -u strata31 -u llama-qwen -u comfy-ui -u llama-swap -u whisper-server -u whisper-shim -u model-waitroom -u xolotl-dsv41.service -u llama-server`
 
   (Only the AI services. `switcheroo-control`, the NVIDIA PRIME switch proxy,
   was dropped on 2026-11-21 — it is not a model service and never logged
