@@ -435,7 +435,14 @@ function renderMonitor(d) {
   state.data=d; const s=d.system||{}, m=d.model||{}, col=d.collectors||{};
   anchorLive(s);
   state.doorOk = !!col.waitroom?.ok;
-  $('stat-loaded').textContent=m.current_loaded_model||m.loaded_model||'none';
+  // Adopt the server's job list on EVERY poll: a websocket control_job event
+  // can be missed (reconnect / console restart), and a stale 'running' job
+  // keeps every Load/Unload button disabled forever. Server truth wins.
+  if (d.control && Array.isArray(d.control.jobs)) state.jobs = d.control.jobs;
+  const unloadJob = (state.jobs||[]).find(j => j.action==='unload' && ['queued','running'].includes(j.status)
+    && j.model === (m.current_loaded_model||m.loaded_model));
+  $('stat-loaded').textContent = unloadJob ? `unloading ${unloadJob.model}`
+    : (m.current_loaded_model||m.loaded_model||'none');
   // Two DISTINCT tiles driven by ENGINE state, not door admission (Spec
   // 2026-11-25): generating = requests in an engine serving slot; waiting =
   // door-held requests PLUS the ones admitted but queued behind the active
@@ -463,8 +470,10 @@ function renderMonitor(d) {
 function renderCurrent(d) {
   const m=d.model||{};
   const wins=Object.entries(m.schedule_windows||{});
+  const unloadJob=(state.jobs||[]).find(j=>j.action==='unload'&&['queued','running'].includes(j.status)
+    && j.model===(m.current_loaded_model||m.loaded_model));
   $('current-slot').innerHTML=`
-    <div>Loaded</div><div>${badge(m.current_loaded_model?'loaded':'inactive',m.current_loaded_model?'loaded':m.loaded_state||'',m.current_loaded_model||'none')} ${esc(m.loaded_state||'')}</div>
+    <div>Loaded</div><div>${unloadJob?badge('unloading','locked',unloadJob.model):badge(m.current_loaded_model?'loaded':'inactive',m.current_loaded_model?'loaded':m.loaded_state||'',m.current_loaded_model||'none')} ${esc(unloadJob?'':(m.loaded_state||''))}</div>
     <div>Switch guard</div><div title="After a model swap finishes, the slot stays claimed for this long so the door does not thrash between two models.">${fmt(m.hold_remaining_s,'s')} left of ${fmt(m.swap_hold_s,'s')}</div>
     <div>Turn</div><div title="How long the loaded model keeps the slot before another model with waiting requests may take it.">${fmt(m.quantum_left_s,'s')} left · ${m.inflight??0} admitted</div>
     <div>Comfy claim</div><div>${m.comfy_claimed?badge('claimed','locked',`claimed (${esc(m.desired_unit||'')})`):'not claimed'}</div>
