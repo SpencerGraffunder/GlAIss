@@ -44,11 +44,12 @@ trusted VPN network (in practice: Cloudflare Access on
   percent. Everything else reads `queued` with a
   dimmed-green outline and counts its wait (door queue + engine queue). With
   `serving: 1` exactly ONE card lights up; if the engine is set to 2-parallel,
-  two do — the console follows the engine, it does not guess. Each card
-  separates `waited`/`waiting` from `running` time (the door reports
-  `inflight_requests[].waited_s` once the staged door build restarts; cards
-  degrade gracefully until then). The words "in flight" are banned from the
-  page by contract test.
+  two do — the console follows the engine, it does not guess. A card's bottom
+  carries exactly TWO values (Spec 2026-12-01): one time — `running x` only
+  while the engine works on it (its past door wait is not shown), `waiting x`
+  (door queue + engine queue combined) while it waits for a slot — and one
+  prompt length. No request numbers, no ids on the cards. The words "in
+  flight" are banned from the page by contract test.
 - **Top bar tiles are honest** (2026-11-25): `generating` counts requests in an
   ENGINE serving slot and `waiting` counts door-held plus admitted-but-queued-
   at-engine — five door-admitted requests with serving=1 read 1/4, never 5/0
@@ -56,12 +57,20 @@ trusted VPN network (in practice: Cloudflare Access on
   `waiting`; it and the per-poll `door: queue_admit …` event line are gone —
   the Logs tab owns door events). RAM and VRAM show used/total fractions
   (`116/123 GB`, `37/40 GB`).
-- **Prompt-size stats are attributed, not echoed** (fixed 2026-11-25): the
-  engine's measured `prompt <total> · <to-process>` belongs to the ONE request
-  its live block tracks and renders on that card only; every other card shows
-  its own door estimate (`~N tok`, ~chars/4). Before this every running card
-  read the same engine fields, so all cards showed one number and moved
-  together — which looked like a per-request stat but was not.
+- **Prompt-size stats are attributed, not echoed** (fixed 2026-11-25; format
+  Spec 2026-12-01): the live card reads `length x/y` — `x` is the engine's
+  `prompt_read` (tokens this turn must recompute; grows as the engine reads,
+  the rest is already in its cache), `y` is `prompt_total` (the full prompt
+  length). That measured pair belongs to the ONE request its live block
+  tracks and renders on that card only; every other card shows its own door
+  estimate (`length ~N`, ~chars/4). Before this every running card read the
+  same engine fields, so all cards showed one number and moved together —
+  which looked like a per-request stat but was not.
+- **The layout never moves the layout** (Spec 2026-12-01): tiles, the offline
+  pill (its slot is reserved), queue cards, tab counts and the Models table's
+  State/speed/window columns all have FIXED sizes — a value change repaints
+  inside its box (ellipsis guards overflow), and the queue strip is the same
+  height with cards or without them.
 - **On-demand model switch (the Models tab checkbox).** Off means the door will
   not load that model by itself: a request naming it parks in the queue until
   you switch it back on or load it by hand, while requests behind it for an

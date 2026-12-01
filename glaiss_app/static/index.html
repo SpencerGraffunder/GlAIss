@@ -17,22 +17,42 @@
   #topbar{border-bottom:1px solid var(--border);background:var(--panel);padding:9px 14px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
   #brand{font-weight:800;letter-spacing:1px;color:var(--accent)} #brand small{color:var(--dim);font-weight:400;margin-left:7px}
   /* Only shown when something is actually broken; when healthy the row is empty. */
-  #offline{display:none;align-items:center;gap:6px;border:1px solid #753137;background:#3d1d22;color:#ffb8ba;border-radius:999px;padding:4px 10px;font-size:11px;font-weight:700}
+  .stats{display:flex;gap:15px;flex-wrap:wrap;align-items:center;min-width:0}
+  /* Fixed tile widths (Spec 2026-12-01): nothing on this page may change size
+     dynamically and shift its neighbours — a value change repaints inside a
+     tile of constant width, ellipsis guards any string that outgrows it. */
+  .stat{flex:0 0 auto;width:92px}.stat.w-model{width:258px}
+  .stat .label{font:10px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.55px;white-space:nowrap}
+  .stat .value{font-size:14px;font-weight:700;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.v-accent{color:var(--accent)}.v-blue{color:var(--accent2)}.v-warn{color:var(--warn)}.v-err{color:var(--err)}
+  /* The offline pill appears on failure; its slot is reserved so appearing
+     never shifts the tiles. Full reason rides in the title. */
+  #offline-slot{flex:0 0 170px;height:24px;display:inline-flex;align-items:center}
+  #offline{display:none;align-items:center;gap:6px;border:1px solid #753137;background:#3d1d22;color:#ffb8ba;border-radius:999px;padding:4px 10px;font-size:11px;font-weight:700;max-width:100%}
   #offline.show{display:inline-flex}
+  #offline-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #offline .dot{width:8px;height:8px;border-radius:50%;background:var(--err)}
-  .stats{display:flex;gap:15px;flex-wrap:wrap;align-items:center;min-width:0}.stat{min-width:66px}.stat .label{font:10px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.55px}
-  .stat .value{font-size:14px;font-weight:700;margin-top:2px}.v-accent{color:var(--accent)}.v-blue{color:var(--accent2)}.v-warn{color:var(--warn)}.v-err{color:var(--err)}
   .ghost{background:#1c2129;border:1px solid var(--border);color:var(--text);border-radius:4px;padding:6px 10px;cursor:pointer}
   .ghost:hover:not(:disabled){border-color:var(--accent2)}
   .ghost:disabled{opacity:.4;cursor:not-allowed}
   .danger{background:#3d1d22;border-color:#753137;color:#ffb8ba!important}
   .danger:hover:not(:disabled){border-color:var(--err)}
-  /* Queue strip: one row, always swipeable left/right, never a vertical list. */
-  #queue-strip{border-bottom:1px solid var(--border);background:var(--panel2);padding:8px 14px;display:flex;align-items:center;gap:12px;overflow-x:auto;overflow-y:hidden;min-height:54px}
+  /* Queue strip: one row, always swipeable left/right, never a vertical list.
+     Height is FIXED (not min-height): the row is 88px with cards or without
+     them, so cards appearing never push the pane below down
+     (Spec 2026-12-01: nothing shifts other elements). */
+  #queue-strip{border-bottom:1px solid var(--border);background:var(--panel2);padding:8px 14px;display:flex;align-items:center;gap:12px;overflow-x:auto;overflow-y:hidden;height:88px}
   .qs-title{color:var(--dim);font:10px var(--mono);text-transform:uppercase;letter-spacing:1px;flex:0 0 auto;cursor:help}
-  .qboxes{display:flex;gap:9px;flex-wrap:nowrap;min-width:0}.qbox{flex:0 0 auto;min-width:180px;border:1px solid var(--border);background:#1b2027;border-radius:5px;padding:7px 9px}
+  .qboxes{display:flex;gap:9px;flex-wrap:nowrap;min-width:0}
+  /* Cards are a fixed box in every state (queued/running/behind/done): same
+     width, same height, queue→processing never resizes a card. */
+  .qbox{flex:0 0 auto;width:360px;height:70px;border:1px solid var(--border);background:#1b2027;border-radius:5px;padding:7px 9px;overflow:hidden}
   .qbox.running{border-color:var(--accent)}.qbox.running.behind{border-color:rgba(66,211,163,.38);background:#182019}.qbox.queued{border-color:rgba(66,211,163,.38);background:#182019}.qbox.done{opacity:.6;border-color:#2f3a44}.qbox.blocked{border-color:var(--warn);opacity:.75}
-  .qbox .a{display:flex;justify-content:space-between;gap:8px;align-items:center}.qbox .m{font-size:11px;color:var(--dim);display:flex;gap:10px;flex-wrap:wrap;margin-top:5px}.qbox b{color:var(--text)}
+  .qbox .a{display:flex;gap:8px;align-items:center}
+  .qbox .a b{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* Status lives in a fixed-width box: "generating · 447 tokens" grows and
+     shrinks its number inside the box, and the label beside it never moves. */
+  .qbox .st{flex:0 0 178px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+  .qbox .m{font-size:11px;color:var(--dim);display:flex;gap:10px;flex-wrap:wrap;align-content:flex-start;margin-top:5px;max-height:34px;overflow:hidden}.qbox b{color:var(--text)}
   .qbox .live{color:var(--accent);font-weight:700}
   #queue-hint{color:var(--dim);font-size:11px;font-style:italic}
   #ops{flex:1 1 auto;min-height:260px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;background:#0d1014}
@@ -40,8 +60,8 @@
      reachable only by a hidden sideways scroll inside this bar (that is what
      clipped the old status text to an inaccessible "I…" on a phone). */
   #ops-tabs{border-bottom:1px solid var(--border);display:flex;gap:2px;padding:6px 8px;background:var(--panel);align-items:center;flex-wrap:wrap}
-  .tab{background:none;border:0;color:var(--dim);padding:7px 11px;cursor:pointer;border-bottom:2px solid transparent;flex:0 0 auto}.tab.active{color:var(--accent);border-bottom-color:var(--accent)}.tab-count{color:var(--accent);font-size:10px}
-  #ops-actions{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .tab{background:none;border:0;color:var(--dim);padding:7px 11px;cursor:pointer;border-bottom:2px solid transparent;flex:0 0 auto}.tab.active{color:var(--accent);border-bottom-color:var(--accent)}.tab-count{color:var(--accent);font-size:10px;display:inline-block;min-width:15px}
+  #ops-actions{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-height:30px}
   #job-badge{display:none;font-size:11px;color:var(--warn);white-space:nowrap}#job-badge.show{display:inline}
   .ops-body{flex:1;min-height:0;overflow:auto;padding:10px}.tabpane{display:none;height:100%}.tabpane.active{display:block}
   /* Logs: the pane owns the screen and the log box owns the scroll. The page
@@ -52,7 +72,14 @@
   .grid{display:grid;grid-template-columns:340px minmax(520px,1fr);gap:10px}.panel{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:10px;min-width:0}.panel h3{margin:0 0 8px;font-size:11px;color:var(--accent2);text-transform:uppercase;letter-spacing:1px}
   .kv{display:grid;grid-template-columns:125px 1fr;gap:6px 9px;font-size:12px}.kv div:nth-child(odd){color:var(--dim)}.badge{display:inline-block;border-radius:3px;padding:1px 5px;font-size:10px;font-weight:800;background:#2b333d;color:var(--dim)}.badge.loaded{background:#15392d;color:var(--accent)}.badge.locked{background:#3c311b;color:var(--warn)}.badge.error{background:#3c1d22;color:var(--err)}
   .banner{display:none;border:1px solid #5d4a20;background:#241d0f;color:#f1cc7d;border-radius:5px;padding:7px 9px;font-size:11px;margin:0 0 8px}.banner.show{display:block}
-  table{width:100%;border-collapse:collapse;font-size:11px} th{position:sticky;top:0;background:#1a1f26;color:var(--dim);text-align:left;padding:7px 8px;font:10px var(--mono);text-transform:uppercase;border-bottom:1px solid var(--border)} td{padding:7px 8px;border-bottom:1px solid #20252c;vertical-align:middle} tr:hover td{background:#171b21} .num{text-align:right;white-space:nowrap}.small{font-size:10px;color:var(--dim)}
+  table{width:100%;border-collapse:collapse;font-size:11px} th{position:sticky;top:0;background:#1a1f26;color:var(--dim);text-align:left;padding:7px 8px;font:10px var(--mono);text-transform:uppercase;border-bottom:1px solid var(--border)} td{padding:7px 8px;border-bottom:1px solid #20252c;vertical-align:middle} tr:hover td{background:#171b21} .num{text-align:right;white-space:nowrap} .small{font-size:10px;color:var(--dim)}
+  /* Model table: the columns whose content changes width at runtime (State,
+     Avg speed, Window) keep a standing width so a badge swap or an extra
+     digit never re-sizes the neighbouring columns. */
+  #models-body td:nth-child(1){width:200px}
+  #models-body td:nth-child(3){width:190px;white-space:nowrap}
+  #models-body td:nth-child(4){width:290px;white-space:nowrap}
+  #models-body td:nth-child(6){width:150px;white-space:nowrap}
   td.oncol{text-align:center}
   .btns{display:flex;gap:4px;flex-wrap:wrap}.mini{background:#20262e;border:1px solid var(--border);border-radius:3px;color:var(--text);padding:3px 6px;cursor:pointer;font-size:10px}.mini:hover:not(:disabled){border-color:var(--accent)}.mini.warn:hover{border-color:var(--warn);color:var(--warn)}.mini:disabled{opacity:.38;cursor:not-allowed}
   .toolbar{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}.toolbar select,.toolbar input{background:#0b0d10;border:1px solid var(--border);color:var(--text);border-radius:3px;padding:5px;font:11px var(--mono)}
@@ -77,7 +104,7 @@
      it is no longer needed. */
   @media(max-width:700px){
     #topbar{padding:8px 10px;gap:10px}
-    #offline{order:3}
+    #offline-slot{order:3}
     .stats{flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
     .stats::-webkit-scrollbar{display:none}
     #queue-strip{padding:8px 10px}
@@ -94,9 +121,9 @@
 <body>
 <header id="topbar">
   <div id="brand">GLAISS</div>
-  <div id="offline"><span class="dot"></span><span id="offline-text">disconnected</span></div>
+  <span id="offline-slot"><div id="offline"><span class="dot"></span><span id="offline-text">disconnected</span></div></span>
   <div class="stats">
-    <div class="stat"><div class="label">loaded model</div><div class="value v-blue" id="stat-loaded">—</div></div>
+    <div class="stat w-model"><div class="label">loaded model</div><div class="value v-blue" id="stat-loaded">—</div></div>
     <div class="stat"><div class="label" title="Requests the engine is working on or streaming right now.">generating</div><div class="value v-accent" id="stat-busy">0</div></div>
     <div class="stat"><div class="label" title="Requests the door is holding back from the engine — queued behind the running batch, parked for a disabled model, or outside its window.">waiting</div><div class="value" id="stat-wait">0</div></div>
     <div class="stat"><div class="label" title="Estimated wall draw, not a sensor reading — see hover.">wall ~</div><div class="value" id="stat-power">—</div></div>
@@ -336,13 +363,17 @@ function activityBoxes(m) {
   // (Before this, every running card read the same engine fields and they all
   // jumped together whenever the engine moved on. Spec 2026-11-25.)
   const promptSpan = (measured, est) => {
+    // Spec 2026-12-01: the stat reads `length x/y` — x = the tokens this turn
+    // must recompute (grows as the engine reads; the rest is already in its
+    // cache), y = the total prompt length. Cards that have not reached the
+    // engine show only the door's `length ~N` estimate.
     if (measured && s.engine_prompt_total != null) {
       const total = Math.round(+s.engine_prompt_total);
       const read = s.engine_prompt_read != null ? Math.round(+s.engine_prompt_read) : null;
-      return `<span title="Measured by the engine for the prompt it is working on; only the to-process share is computed fresh (the rest is already in its cache). The engine works one request at a time, so these belong to the request in prefill.">prompt <b>${tok(total)}</b>${read != null ? ` · <b>${tok(read)}</b> to process` : ''}</span>`;
+      return `<span title="Measured by the engine for the request it is working on: what this turn recomputes (grows as it reads; the rest is already in its cache) out of the total prompt length.">length ${read != null ? `<b>${tok(read)}</b>/${tok(total)}` : `<b>${tok(total)}</b>`}</span>`;
     }
     if (est != null) {
-      return `<span title="Rough estimate from the request text (~4 characters per token). Exact numbers — including how much the cache spares — appear once the engine works on it.">~${tok(est)} tok</span>`;
+      return `<span title="Rough estimate of the prompt length from the request text (~4 characters per token). The exact recompute/total numbers appear once the engine works on it.">length ~${tok(est)}</span>`;
     }
     return '';
   };
@@ -368,14 +399,16 @@ function activityBoxes(m) {
         liveTitle = 'In a serving slot — the engine only reports live numbers for one of them.';
       }
       const b = document.createElement('div'); b.className = 'qbox running' + (isActive ? '' : ' behind');
-      b.innerHTML=`<div class="a"><b>${esc(r.model || m.active)}</b><span class="small${i === es.liveTarget ? ' live' : ''}" title="${esc(liveTitle)}">${esc(status)}</span></div>`
-        +`<div class="m"><span>request <b>${i+1}</b>${r.req_id!=null?` · id ${esc(r.req_id)}`:''}</span>`
-        +(r.waited_s!=null?`<span title="Time this request sat in the door queue before the engine picked it up">waited <b>${fmt(r.waited_s,'s')}</b></span>`:'')
-        +(r.since_s==null?'':isActive
-            ?`<span title="Time since the engine picked it up (prompt processing + generation)">running <b>${fmt(r.since_s,'s')}</b></span>`
-            :`<span title="Time this request has waited for a serving slot at the engine">waiting <b>${fmt((+r.waited_s||0)+(+r.since_s||0),'s')}</b></span>`)
-        +promptSpan(i === es.liveTarget, r.prompt_tokens_est)
-        +`</div>`;
+      // Spec 2026-12-01: the card bottom is exactly TWO values — one time and
+      // one prompt length. While the engine works on it the card says
+      // `running x` ONLY (its past door wait is not shown); a request still
+      // waiting for a serving slot says `waiting x` (door queue + engine
+      // queue combined). No request numbers, no ids.
+      const tSpan = r.since_s == null ? '' : (isActive
+        ? `<span title="Time since the engine picked it up (prompt processing + generation)">running <b>${fmt(r.since_s,'s')}</b></span>`
+        : `<span title="Time this request has waited for a serving slot at the engine (door queue + engine queue)">waiting <b>${fmt((+r.waited_s||0)+(+r.since_s||0),'s')}</b></span>`);
+      b.innerHTML=`<div class="a"><b>${esc(r.model || m.active)}</b><span class="small st${i === es.liveTarget ? ' live' : ''}" title="${esc(liveTitle)}">${esc(status)}</span></div>`
+        +`<div class="m">${tSpan}${promptSpan(i === es.liveTarget, r.prompt_tokens_est)}</div>`;
       boxes.push(b);
     });
   }
@@ -383,16 +416,14 @@ function activityBoxes(m) {
     const b = document.createElement('div');
     b.className = 'qbox ' + (w.blocked ? 'blocked' : 'queued');
     const reason = w.blocked ? blockedReason(w.model, m) : 'waiting';
-    b.innerHTML = `<div class="a"><b>${esc(w.model)}</b><span class="small">${esc(reason)}</span></div>`
-      + `<div class="m"><span>waited <b>${fmt(w.waited_s,'s')}</b></span>${w.blocked?`<span title="This model cannot load right now (its On demand switch is off or the clock is outside its enabled window). The request waits here and runs on its own the moment the model is allowed again.">won't load yet</span>`:''}`
-      + promptSpan(null, w.prompt_tokens_est)
-      + `</div>`;
+    b.innerHTML = `<div class="a"><b>${esc(w.model)}</b><span class="small st" title="${w.blocked ? 'This model cannot load right now (its On demand switch is off or the clock is outside its enabled window). The request waits here and runs on its own the moment the model is allowed again.' : ''}">${esc(reason)}</span></div>`
+      + `<div class="m"><span>waiting <b>${fmt(w.waited_s,'s')}</b></span>${promptSpan(null, w.prompt_tokens_est)}</div>`;
     boxes.push(b);
   });
   state.done.forEach(x => {
     if (m && m.active && m.inflight > 0 && m.active === x.model) return;
     const b = document.createElement('div'); b.className='qbox done';
-    b.innerHTML = `<div class="a"><b>${esc(x.model)}</b><span class="small">done</span></div>`
+    b.innerHTML = `<div class="a"><b>${esc(x.model)}</b><span class="small st">done</span></div>`
       + `<div class="m"><span>${Math.max(0, Math.round(now-x.at))}s ago</span></div>`;
     boxes.push(b);
   });

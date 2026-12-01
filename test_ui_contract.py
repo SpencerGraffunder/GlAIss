@@ -96,14 +96,15 @@ def test_prompt_sizes_render_on_queue_boxes():
         "the queue section builds one prompt stat span per box"
     assert "engine_prompt_total" in js and "engine_prompt_read" in js, \
         "the exact engine numbers drive the box"
-    assert "to process" in js, "Spec's to-process wording"
     box_src = js.split("const promptSpan")[1].split("};")[0]
+    assert box_src.count("length ") >= 2, \
+        "Spec 2026-12-01: the prompt stat reads 'length x/y' — recompute/total on the live card"
     assert "cached" not in box_src, \
         "Spec 2026-11-25: prompt + to-process make cached redundant — no cached metric in the box"
     assert "prompt_tokens_est" in js, "the door estimate feeds queued/running boxes"
     assert "toLocaleString('en-US')" in js, "token counts render whole with separators"
-    assert "~" in js.split("const promptSpan")[1].split("};")[0], \
-        "an estimate is labeled approximate, never dressed as exact"
+    assert "length ~" in box_src, \
+        "an estimate is labeled approximate, never dressed as exact (Spec 2026-12-01 wording)"
     # A QUEUED box must never wear the engine's exact numbers: they belong to
     # the request the engine is actually working on, not one that has not
     # reached it yet — the waiting list calls the span with no request model.
@@ -235,11 +236,16 @@ def test_running_card_shows_live_prompt_progress_then_generation_count():
     assert "running.behind" in html and "rgba(66,211,163,.38)" in html, \
         ".behind renders the dimmed green outline"
     assert "waiting <b>" in block, "engine-queued cards count their waiting time"
+    assert "waited <b>" not in block, \
+        "Spec 2026-12-01: a card shows ONE time value — 'running x' while the engine " \
+        "works on it, never a separate door-wait line"
+    assert "request <b>" not in block and "req_id" not in block, \
+        "Spec 2026-12-01: no 'request N' labels and no ids on the cards"
     assert "promptSpan(i === es.liveTarget" in block, \
         "the engine's MEASURED prompt numbers go on the live card ONLY — " \
         "before this every card echoed them and they all moved together"
     waiting_block = js.split("(m?.waiting||[]).forEach")[1].split("});")[0]
-    assert "waited <b>" in waiting_block, "door-queue cards tick their wait counter"
+    assert "waiting <b>" in waiting_block, "door-queue cards count their wait as 'waiting x' (Spec 2026-12-01)"
 
 
 def test_top_bar_counts_engine_state_not_door_admission():
