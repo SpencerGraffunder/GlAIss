@@ -651,13 +651,25 @@ class Arbiter:
         return {
             "active": self.active,
             "inflight": self.inflight,
-            "inflight_requests": [{"req_id": e["seq"], "model": e["model"],
+            "inflight_requests": [{
+                                   "req_id": e["seq"], "model": e["model"],
                                    "since_s": round(now - e.get("admitted_at", e["at"]), 1),
                                    # How long this request sat in the queue before
                                    # admission, so its card can show both phases.
                                    "waited_s": (round(e["admitted_at"] - e["at"], 1)
                                                 if e.get("admitted_at") else None),
-                                   "prompt_tokens_est": e.get("ptok")}
+                                   "prompt_tokens_est": e.get("ptok"),
+                                   # Per-request stream progress counted by the
+                                   # proxy itself (forward_to), so request cards
+                                   # show prefill/generation progress for EVERY
+                                   # engine, not just the ones with a live
+                                   # metrics block. started = the upstream engine
+                                   # has answered (prefill in flight); tokens =
+                                   # generated so far; mtok = the caller's cap.
+                                   "started": bool((e.get("progress") or {}).get("started")),
+                                   "tokens": (e.get("progress") or {}).get("tokens"),
+                                   "streaming": bool((e.get("progress") or {}).get("streaming")),
+                                   "max_tokens": e.get("mtok")}
                                   for e in self._active],
             "quantum_left_s": left,
             "handoffs": self.handoffs,
@@ -785,15 +797,17 @@ class Arbiter:
         self._arm()
 
     # -- admission ----------------------------------------------------
-    async def acquire(self, model, timeout, pchars=None, ptok=None):
+    async def acquire(self, model, timeout, pchars=None, ptok=None, mtok=None):
         """Wait for the slot. Returns the entry; raises QueueTimeout.
         Cancellation-safe: a client that goes away mid-wait removes itself
         (or gives the slot straight back if it was admitted in the moment
         of the cancel) so the FIFO never carries a ghost.
-        pchars/ptok: display-only prompt-size estimate for the queue boxes."""
+        pchars/ptok: display-only prompt-size estimate for the queue boxes.
+        mtok: the caller's max_tokens, so a card can cap its generated-token
+        counter the same way Strata's live block does."""
         entry = {"model": model, "ev": asyncio.Event(), "at": time.monotonic(),
                  "seq": self._seq, "admitted": False,
-                 "pchars": pchars, "ptok": ptok}
+                 "pchars": pchars, "ptok": ptok, "mtok": mtok}
         self._seq += 1
         self._q.append(entry)
         emit_glaiss_event("queue_arrive", model=model, req_id=entry["seq"])
@@ -912,6 +926,25 @@ def extract_model(body: bytes):
         except Exception:
             pass
     return None
+
+
+def request_max_tokens(body: bytes):
+    """The caller's max_tokens, for the card's generated-token cap.
+
+    Same honest cap Strata's live block gives via its own max_tokens field;
+    for engines without a live block the card cannot cap on anything else
+    (2026-12-01, Spec: every model's card shows the same info). None when
+    the body carries no usable value — never raises."""
+    if not body:
+        return None
+    try:
+        d = json.loads(body) if len(body) <= FULL_PARSE_LIMIT else None
+    except Exception:
+        return None
+    if not isinstance(d, dict):
+        return None
+    mt = d.get("max_tokens")
+    return mt if isinstance(mt, int) and mt > 0 else None
 
 
 def prompt_size(body: bytes):
@@ -1039,7 +1072,12 @@ async def forward_to(session: ClientSession, req: web.Request, base: str,
     gets progress['started'] = True the instant the upstream answers with
     status+headers — the boundary the cancel path keys on (client gone BEFORE
     this point => cancel the load; after this point => tokens were already
-    flowing, keep the model loaded per the last-used rule)."""
+    flowing, keep the model loaded per the last-used rule). For chat paths
+    progress also accumulates a per-request token counter (progress['tokens']
+    / progress['streaming']) counted from the SSE stream itself, so the
+    waitroom can show generated-token progress on request cards for EVERY
+    engine — including llama.cpp engines that expose no live metrics block
+    (2026-12-01, Spec: all models show the same card info)."""
     headers = {
         k: v for k, v in req.headers.items()
         if k.lower() not in ("host", "connection", "content-length", "transfer-encoding")
@@ -1059,6 +1097,9 @@ async def forward_to(session: ClientSession, req: web.Request, base: str,
     ) as up:
         if progress is not None:
             progress["started"] = True
+            if progress.get("tokens") is None:
+                progress["tokens"] = 0
+                progress["streaming"] = False
         resp_headers = {
             k: v for k, v in up.headers.items()
             if k.lower() not in ("connection", "content-length", "transfer-encoding",
@@ -1067,13 +1108,51 @@ async def forward_to(session: ClientSession, req: web.Request, base: str,
         resp = web.StreamResponse(status=up.status, headers=resp_headers)
         await resp.prepare(req)
         try:
+            count_stream = (progress is not None and req.path in CHAT_PATHS)
             async for chunk in up.content.iter_any():
                 if chunk:
+                    if count_stream:
+                        _count_stream_tokens(chunk, progress)
                     await resp.write(chunk)
             await resp.write_eof()
         except (ConnectionResetError, asyncio.CancelledError):
             pass
         return resp
+
+
+def _count_stream_tokens(chunk: bytes, progress: dict) -> None:
+    """Count generated tokens in an SSE chat stream, display-only.
+
+    One `data:` line whose delta carries a non-empty content or
+    reasoning_content is one token (llama.cpp and the Strata serve both emit
+    one SSE message per generated token). The counter lives in `progress`
+    next to 'started', so the arbiter snapshot that already reads that dict
+    picks it up for free. Never raises: a display counter must not be able
+    to break the proxy.
+    """
+    try:
+        buf = progress.get("_buf", b"") + chunk
+        lines, _, tail = buf.rpartition(b"\n")
+        progress["_buf"] = tail
+        for line in lines.split(b"\n"):
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload or payload == b"[DONE]":
+                continue
+            try:
+                d = json.loads(payload)
+                delta = (d.get("choices") or [{}])[0].get("delta") or {}
+            except Exception:
+                continue
+            if (isinstance(delta.get("content"), str) and delta["content"]) or \
+                    (isinstance(delta.get("reasoning_content"), str)
+                     and delta["reasoning_content"]):
+                progress["tokens"] += 1
+                progress["streaming"] = True
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------- routing
@@ -1357,13 +1436,18 @@ async def handle(req: web.Request) -> web.StreamResponse:
                     if arb is not None and target:
                         try:
                             entry = await arb.acquire(target, WAIT_S,
-                                                      *prompt_size(fwd_body or body))
+                                                      *prompt_size(fwd_body or body),
+                                                      request_max_tokens(fwd_body))
                         except QueueTimeout as e:
                             log.info("queue timeout: %s", e)
                             return web.json_response(
                                 {"error": {"message": f"waitroom: {e}",
                                            "type": "queue_timeout"},
                                  "queue": arb.snapshot()}, status=503)
+                        # Link the per-request progress counter (forward_to's
+                        # token count / first-byte flag) to the entry, so the
+                        # /state snapshot can show each card its own progress.
+                        entry["progress"] = progress
                     if nm and st.loaded_text and nm != st.loaded_text:
                         log.info("model swap requested: %s", extract_model(fwd_body))
                         st.mark_swap()   # arm the hysteresis hold from the swap trigger

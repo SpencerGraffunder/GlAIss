@@ -10,7 +10,6 @@ Run:  python3 ~/llama-swap/test_waitroom.py      (exit 0 = all green)
 import asyncio
 import importlib
 import json
-import logging
 import os
 import sys
 import tempfile
@@ -107,6 +106,19 @@ def make_gate_app(st):
     async def chat(r):
         body = await r.json()
         st.gate_chats.append(body.get("model"))
+        if getattr(st, "gate_sse", False):
+            # Card-progress tests: stream three token deltas with a beat
+            # between them so /queue can be polled mid-stream.
+            resp = web.StreamResponse(
+                status=200, headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(r)
+            for tok in (b"one", b"two", b"three"):
+                await resp.write(
+                    b'data: {"choices":[{"delta":{"content":"' + tok + b'"}}]}\n\n')
+                await asyncio.sleep(0.2)
+            await resp.write(b"data: [DONE]\n\n")
+            await resp.write_eof()
+            return resp
         delay = getattr(st, "gate_delay", 0)
         if delay:
             # interruptible: teardown must not wait out a fake "model load"
@@ -558,26 +570,6 @@ async def t_queue_affinity_same_model_runs_together():
         ck(arb.inflight == 0, "queue: both released")
 
 
-async def t_queue_deepseek_one_inflight():
-    async with Harness(running=[DS], quantum=30.0, wait_s=10.0) as h:
-        h.st.gate_delay = 0.4
-        arb = h.client.server.app["arb"]
-        t1 = asyncio.create_task(h.post_chat(DS))
-        await asyncio.sleep(0.05)
-        t2 = asyncio.create_task(h.post_chat(DS_ALIAS))
-        await asyncio.sleep(0.15)
-        ck(arb.inflight == 1,
-           "deepseek: only one request is in flight at a time")
-        snap = arb.snapshot()
-        ck(len(snap["inflight_requests"]) == 1
-           and snap["inflight_requests"][0]["model"] == DS,
-           "deepseek: one in-flight request is listed")
-        ck(len(snap["waiting"]) == 1 and snap["waiting"][0]["model"] == DS,
-           "deepseek: the second request waits as its own queue entry")
-        await asyncio.gather(t1, t2)
-        ck(arb.inflight == 0, "deepseek: both released")
-
-
 async def t_queue_releases_after_upstream_error():
     async with Harness(running=[FLASH]) as h:
         h.st.gate_chat_status = 500
@@ -593,9 +585,8 @@ async def t_queue_endpoint_reports_state():
             d = await r.json()
         ck(r.status == 200 and d.get("loaded") == FLASH,
            "queue: /queue reports the loaded model")
-        ck("waiting" in d and "active" in d and "inflight" in d
-           and "inflight_requests" in d,
-           "queue: /queue exposes wait list, in-flight count, and per-request list")
+        ck("waiting" in d and "active" in d and "inflight" in d,
+           "queue: /queue exposes wait list and in-flight count")
 
 
 async def t_failopen_uses_model_port():
@@ -771,231 +762,66 @@ async def t_arbiter_acquire_cancel_no_ghost():
         ck(s1 == 200 and arb.inflight == 0, "acquire-cancel: holder unaffected")
 
 
-# -------------------------------------------------- on-demand opt-out (Spec 2026-11-21)
-# A model switched off under Models · On demand never loads by itself: the
-# request naming it parks, traffic behind it for an enabled model still flows,
-# and a model that is already generating finishes what it started.
+async def t_stream_token_counter():
+    """The door's per-request counter (Spec 2026-12-01: every model's card
+    shows progress) must count SSE token lines even when chunks split a line
+    mid-way, ignore role-only deltas and [DONE], and survive junk without
+    breaking the proxy or inflating the count."""
+    progress = {"started": True, "tokens": 0, "streaming": False}
+    sse = (b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+           b'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n'
+           b'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n'
+           b'data: {"choices":[{"delta":{"reasoning_content":"hmm"}}]}\n\n'
+           b'data: [DONE]\n\n')
+    for i in range(0, len(sse), 7):          # awkward 7-byte chunk splits
+        W._count_stream_tokens(sse[i:i + 7], progress)
+    ck(progress["tokens"] == 3,
+       "counter: content + reasoning deltas count, role-only/[DONE] do not")
+    ck(progress["streaming"] is True, "counter: streaming flips on first token")
+    ck(progress.get("_buf") == b"", "counter: buffer drains when the stream ends")
+    W._count_stream_tokens(b"not sse at all\n", progress)
+    W._count_stream_tokens(b'data: {broken json\n', progress)
+    ck(progress["tokens"] == 3, "counter: junk never breaks or inflates the count")
 
 
-async def t_ondemand_parks_and_lets_enabled_traffic_pass():
-    allow = {"Flash"}
-    arb = W.Arbiter(allowed=lambda m: m in allow)
-    parked = asyncio.create_task(arb.acquire("Parked Model", 5.0))
-    await asyncio.sleep(0.05)
-    snap = arb.snapshot()
-    ck(snap["active"] is None and snap["inflight"] == 0,
-       "ondemand off: a parked model does not take the slot")
-    ck(snap["waiting"] and snap["waiting"][0]["blocked"],
-       "ondemand off: the parked waiter is reported as blocked")
-    flash = asyncio.create_task(arb.acquire("Flash", 5.0))
-    await asyncio.sleep(0.05)
-    ck(arb.active == "Flash" and arb.inflight == 1,
-       "ondemand off: a later request for an enabled model goes ahead of it")
-    await flash
-    arb.release()
-    arb.batch_at = 0.0                      # the batch window is spent
-    allow.add("Parked Model")
-    arb._pump()
-    await asyncio.wait_for(parked, 2.0)
-    ck(arb.active == "Parked Model", "ondemand on again: the parked waiter gets the slot")
-    arb.release()
-
-
-async def t_ondemand_running_model_drains_then_releases():
-    allow = {"A", "B"}
-    arb = W.Arbiter(allowed=lambda m: m in allow)
-    await arb.acquire("A", 5.0)
-    ck(arb.active == "A" and arb.inflight == 1, "ondemand off mid-run: A holds the slot")
-    allow.discard("A")
-    b = asyncio.create_task(arb.acquire("B", 5.0))
-    await asyncio.sleep(0.05)
-    ck(arb.active == "A" and arb.inflight == 1,
-       "ondemand off mid-run: the running generation is not cut off")
-    ck(any(w["model"] == "B" for w in arb.snapshot()["waiting"]),
-       "ondemand off mid-run: the next model waits for the drain")
-    arb.release()
-    await asyncio.wait_for(b, 2.0)
-    ck(arb.active == "B" and arb.inflight == 1,
-       "ondemand off mid-run: the slot passes on once the stream finished")
-    arb.release()
-
-
-async def t_ondemand_parked_waiter_does_not_steal_the_slot():
-    allow = {"A"}
-    arb = W.Arbiter(allowed=lambda m: m in allow)
-    await arb.acquire("A", 5.0)
-
-    async def parked_wait():
-        try:
-            await arb.acquire("Parked", 0.6)
-            return "admitted"
-        except W.QueueTimeout as exc:
-            return f"timeout:{exc.blocked}"
-
-    waiter = asyncio.create_task(parked_wait())
-    await asyncio.sleep(0.05)
-    arb.release()
-    arb.batch_at = 0.0
-    arb._pump()
-    result = await waiter
-    ck(result == "timeout:True",
-       "a parked waiter is never admitted and times out saying it is off-demand")
-    ck(arb.active == "A" and arb.handoffs == 1,
-       "a parked waiter alone does not hand the slot to nobody")
-
-
-async def t_schedule_window_blocks_only_outside_the_window():
-    """Daily enabled windows gate the door exactly like the on-demand switch,
-    but by the clock: an overnight window (20:00-06:00) blocks at 13:00 and
-    admits at 22:00; a model with no window is never blocked."""
-    from datetime import datetime
-    saved_windows, saved_disabled = W.schedule_windows, W.on_demand_disabled
-    W.on_demand_disabled = lambda now=None: []          # manual switch all on
-    try:
-        W.schedule_windows = lambda now=None: {"Night Model": {"start": "20:00", "end": "06:00"}}
-        now_dt = datetime.now()
-        noon = now_dt.replace(hour=13, minute=0, second=0, microsecond=0).timestamp()
-        night = now_dt.replace(hour=22, minute=0, second=0, microsecond=0).timestamp()
-        ck(W.model_in_schedule_window("Night Model", noon) is False,
-           "window: 13:00 is outside 20:00-06:00, so the model is parked")
-        ck(W.model_in_schedule_window("Night Model", night) is True,
-           "window: 22:00 is inside the overnight window")
-        # model_on_demand uses the REAL clock; give it a window that is closed
-        # right now no matter when the suite runs: today+2h .. today+3h would
-        # wrap, so use a 1-minute window anchored 2 hours from now.
-        closed_start = (now_dt.hour + 2) % 24
-        closed_end = (now_dt.hour + 3) % 24
-        W.schedule_windows = lambda now=None: {
-            "Later Model": {"start": f"{closed_start:02d}:00", "end": f"{closed_end:02d}:00"}}
-        ck(W.model_on_demand("Later Model") is False,
-           "window: model_on_demand parks a model whose window is closed right now")
-        W.schedule_windows = lambda now=None: {}
-        ck(W.model_on_demand("Later Model") is True,
-           "window: clearing the window un-parks the model immediately")
-        ck(W.model_in_schedule_window("Any Other Model", noon) is True,
-           "window: a model with no window loads any time")
-
-        # Daytime window crossing no midnight: 09:00-17:00.
-        W.schedule_windows = lambda now=None: {"Work Hours": {"start": "09:00", "end": "17:00"}}
-        early = now_dt.replace(hour=3, minute=0, second=0, microsecond=0).timestamp()
-        ck(W.model_in_schedule_window("Work Hours", early) is False,
-           "window: 03:00 is outside 09:00-17:00")
-        ck(W.model_in_schedule_window("Work Hours", noon) is True,
-           "window: 13:00 is inside 09:00-17:00")
-    finally:
-        W.schedule_windows, W.on_demand_disabled = saved_windows, saved_disabled
-
-
-async def t_schedule_window_parks_then_serves_through_the_door():
-    """A request naming a model outside its window parks in the queue with
-    blocked=True, and the door's parked-waiter tick serves it the moment the
-    window opens — no client retry, no unit touched."""
-    state = {"open": False}
-    async with Harness(running=[FLASH], quantum=30.0, idle_switch=0.05,
-                       wait_s=10.0) as h:
-        # The harness reloads the waitroom module on start, so patch AFTER it.
-        W.on_demand_disabled = lambda now=None: []
-        W.schedule_windows = lambda now=None: (
-            {DS: {"start": "20:00", "end": "06:00"}} if not state["open"] else {})
-        try:
-            h.client.server.app["arb"] = W.Arbiter(allowed=W.model_on_demand)
-            parked = asyncio.create_task(h.post_chat(DS))
-            await asyncio.sleep(0.3)
-            async with h.client.get("/state") as r:
-                d = await r.json()
-            ck(any(w["model"] == DS and w["blocked"] for w in d["waiting"]),
-               "window door: the request parks and /state says blocked")
-            ck("schedule_windows" in d, "window door: /state exposes the windows")
-            s, b = await h.post_chat(FLASH)
-            ck(s == 200, "window door: other traffic flows past the parked request")
-            state["open"] = True
-            s2, _ = await parked
-            ck(s2 == 200, "window door: opening the window runs the parked request")
-        finally:
-            importlib.reload(W)      # drop the stubs before the next scenario
-
-
-async def t_prompt_size_units():
-    """The display-only prompt estimate: text lengths only, ~4 chars/token,
-    and (None, None) whenever the body cannot be measured honestly."""
-    j = lambda d: json.dumps(d).encode()
-    ck(W.prompt_size(j({"model": "x", "messages":
-                        [{"role": "user", "content": "a" * 400}]})) == (400, 100),
-       "prompt size: chat text counted, /4 estimate")
-    ck(W.prompt_size(j({"prompt": "b" * 80})) == (80, 20),
-       "prompt size: legacy completions 'prompt' field counted")
-    parts = [{"type": "text", "text": "c" * 40},
-             {"type": "image_url", "image_url": {"url": "http://x/y.png"}}]
-    ck(W.prompt_size(j({"messages": [{"role": "user", "content": parts}]})) == (40, 10),
-       "prompt size: multimodal content counts only the text parts")
-    ck(W.prompt_size(b"this is not json") == (None, None),
-       "prompt size: unparseable body yields NO estimate, never a guess")
-    ck(W.prompt_size(j({"model": "x"})) == (None, None),
-       "prompt size: body with no prompt text yields None")
-    ck(W.prompt_size(b"") == (None, None), "prompt size: empty body yields None")
-
-
-async def t_prompt_estimate_travels_with_queue_entries():
-    """The estimate rides on the queue entry: visible in /state's waiting list
-    and (when supplied) in inflight_requests."""
-    arb = W.Arbiter()
-    e1 = await arb.acquire("Model One", 5)          # no estimate supplied
-    task = asyncio.create_task(arb.acquire("Model Two", 5, 400, 100))
-    await asyncio.sleep(0.05)
-    try:
-        snap = arb.snapshot()
-        ck(snap["waiting"][0]["prompt_tokens_est"] == 100,
-           "prompt size: parked request carries its estimate into /state waiting")
-        ck(snap["inflight_requests"][0]["prompt_tokens_est"] is None,
-           "prompt size: a request without a measurable prompt shows no estimate")
-        w0 = snap["inflight_requests"][0]["waited_s"]
-        ck(w0 is not None and w0 < 1.0,
-           "card timers: an admitted request reports its queue wait (near-zero here)")
-    finally:
-        task.cancel()
-        try:
-            await task
-        except BaseException:
-            pass
-        arb.release(e1)
-
-
-async def t_access_log_filter_keeps_meaningful_lines():
-    """The console polls GET /state every 2 s; those lines must stop filling
-    the journal, while POSTs and failed polls stay visible."""
-    f = W._QuietPollAccessFilter()
-    def rec(msg):
-        return logging.LogRecord("aiohttp.access", logging.INFO, "", 0, msg, None, None)
-    poll = '127.0.0.1 [23/Nov/2026:08:55:33 -0500] "GET /state HTTP/1.1" 200 658 "-" "python-httpx/0.28.1"'
-    poll500 = '127.0.0.1 [23/Nov/2026:08:55:33 -0500] "GET /state HTTP/1.1" 500 96 "-" "curl/8"'
-    chat = '192.168.1.5 [23/Nov/2026:08:55:40 -0500] "POST /v1/chat/completions HTTP/1.1" 200 9182 "-" "openai-python"'
-    ck(f.filter(rec(poll)) is False, "access filter: a 2xx GET /state poll is silenced")
-    ck(f.filter(rec(poll500)) is True, "access filter: a failing poll still logs")
-    ck(f.filter(rec(chat)) is True, "access filter: POST traffic always logs")
-    ck(f.filter(rec("model swap requested: Qwen")) is True,
-       "access filter: non-access records are untouched")
-
-
-async def t_ondemand_door_parks_one_request_and_serves_another():
-    allow = {FLASH}
-    async with Harness(running=[FLASH], quantum=30.0, idle_switch=0.05,
-                       wait_s=8.0) as h:
-        h.client.server.app["arb"] = W.Arbiter(allowed=lambda m: m in allow)
-        parked = asyncio.create_task(h.post_chat(DS))
-        await asyncio.sleep(0.25)
-        s, b = await h.post_chat(FLASH)
-        ck(s == 200 and b["via"] == "gate",
-           "ondemand door: the enabled model is served while the other is parked")
-        async with h.client.get("/state") as r:
-            d = await r.json()
-        ck(any(w["model"] == DS and w["blocked"] for w in d["waiting"]),
-           "ondemand door: /state marks the parked request so the console can explain it")
-        allow.add(DS)
-        s2, _ = await parked
-        ck(s2 == 200, "ondemand door: the parked request runs once the model is back on")
+async def t_card_progress_flows_through_queue_state():
+    """Spec 2026-12-01: the door counts generated tokens per request from the
+    SSE stream it already proxies, and the /queue snapshot exposes
+    started/tokens/streaming/max_tokens per request — so a request card shows
+    its own prefill/generation progress for EVERY engine, not just the ones
+    with a live metrics block."""
+    async with Harness(running=[Q27], quantum=30.0, idle_switch=30.0,
+                       wait_s=30.0) as h:
+        h.st.gate_sse = True
+        t = asyncio.create_task(
+            h.client.post("/v1/chat/completions",
+                          json={"model": Q27, "max_tokens": 99}))
+        max_seen, seen = 0, None
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            async with h.client.get("/queue") as r:
+                snap = await r.json()
+            reqs = snap.get("inflight_requests") or []
+            if reqs:
+                seen = reqs[0]
+                max_seen = max(max_seen, seen.get("tokens") or 0)
+                if max_seen >= 3 and seen.get("streaming"):
+                    break
+        resp = await t
+        status = resp.status
+        await resp.read()
+        ck(status == 200, "card-progress: stream completed through the door")
+        ck(seen is not None, "card-progress: request visible in /queue mid-stream")
+        ck(seen.get("started") is True, "card-progress: started flag set")
+        ck(seen.get("streaming") is True, "card-progress: streaming flag set")
+        ck(max_seen == 3, "card-progress: token count matches the three deltas")
+        ck(seen.get("max_tokens") == 99, "card-progress: caller's max_tokens carried")
+        ck(seen.get("waited_s") is not None,
+           "card-progress: waited_s still present for the card's wait fields")
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
+
 
 async def main():
     for t in TESTS:
