@@ -178,7 +178,7 @@ llpc/model_control.py list
 llpc/model_control.py load 'DeepSeek V4.1 Flash'
 llpc/model_control.py load --lock 'Qwen 3.8 Flash Next Q4'
 llpc/model_control.py lock 'Qwen 3.8 Flash Next Q4'
-llpc/model_control.py unload 'Qwen 3.8 27B Q6'
+llpc/model_control.py unload 'Qwen 3.8 27B Q8'
 llpc/model_control.py unlock
 llpc/model_control.py resume-auto
 ```
@@ -291,3 +291,25 @@ waitroom event fan-out, hysteresis/lock state, manual-control guards, the remove
 UI controls and the dual-axis token chart, and the DeepSeek one-in-flight queue
 rule. The waitroom's own 119-check suite runs standalone: `python3 llpc/test_waitroom.py`.
 No test starts, loads, or stops a production model.
+
+## Playtest (the agent plays the page before shipping it)
+
+```bash
+timeout 240 ~/.venvs/camoufox/bin/python scripts/playtest.py   # llpc, against :8899
+```
+
+`scripts/playtest.py` drives the DEPLOYED console in a headless browser after
+every change — the loop DSH Game Studio (github.com/ZSeven-W/dsh-game-studio,
+r/LocalLLaMA Nov 2026, ~900 stars) proves out for games, ported here:
+"the agent says it's done" must be checked against "the page actually works."
+It runs the real 2 s polls, opens every tab, requires all four charts to hold
+real painted pixels, and compares DOM anchors before/after values change (the
+layout may never move itself). It feeds synthetic traffic through the page's
+own render path (a page-world script tag writes `documentElement.dataset` —
+camoufox isolates `page.evaluate`, so that bridge is the page's `__autoplay`
+hook) and checks the queue-card contract: fixed 360×70 cards, exactly two
+bottom values, measured numbers only on the live card, estimates elsewhere.
+Finally it loads the phone viewport (page must not scroll; controls must not
+clip). Screenshots + JSON report land in `/tmp/glaiss-playtest-<ts>/`; exit 0
+means every phase passed. Run it after `install.sh web`: green pytest is not
+green playtest.
