@@ -79,10 +79,11 @@ nAMES a different model (ttl: 0 in config.yaml).
    GET /queue shows the active model, in-flight count and the wait list.
 
 FAIL-OPEN: if llama-swap's view is unavailable (catalog + /running both
-unreachable) routing degrades to v1 behavior — wait-if-down, then proxy
-straight to the model's own port (from the model registry). If a forward to
-:8090 dies with a connection error, the request is retried once against that
-port directly. Rollback one-liner: point WAITROOM_SWAP at a dead port.
+unreachable) routing degrades to v1 behavior — wait-if-down (health polled
+on the model's OWN registry port, the same port the forward targets), then
+proxy straight to that port. If a forward to :8090 dies with a connection
+error, the request is retried once against that port directly. Rollback
+one-liner: point WAITROOM_SWAP at a dead port.
 
 Non-chat paths are transparent to the loaded engine's port (engine webui,
 /health truth-telling, ollama-style probes); every engine binds 127.0.0.1 —
@@ -872,16 +873,23 @@ class Arbiter:
 
 # -------------------------------------------------------------------- helpers
 
-async def backend_up(session: ClientSession) -> bool:
+async def backend_up(session: ClientSession, base: str = None) -> bool:
+    """Health-check `base` (default: the legacy shared WAITROOM_BACKEND).
+    Fail-open forwards go to the model's OWN port (backend_for), so the
+    health gate must poll THAT port — polling the default backend while
+    forwarding elsewhere parks requests on an unrelated engine's health."""
+    target = base or BACKEND
     try:
-        async with session.get(f"{BACKEND}/health", timeout=ClientTimeout(total=5)) as r:
+        async with session.get(f"{target}/health", timeout=ClientTimeout(total=5)) as r:
             return r.status == 200
     except Exception:
         return False
 
 
-async def wait_for_backend(session: ClientSession, req: web.Request) -> bool:
-    """Block until the backend answers /health, up to WAIT_S. Logs once per 30 s.
+async def wait_for_backend(session: ClientSession, req: web.Request,
+                           base: str = None) -> bool:
+    """Block until `base` (default: the legacy shared backend) answers /health,
+    up to WAIT_S. Logs once per 30 s.
     Returns True on recovery, False on timeout, None when the CLIENT went away
     (the caller must not serve or swap for a caller that left — Spec's cancel
     rule 2026-11-18: a parked request the user stopped must never trigger a
@@ -894,7 +902,7 @@ async def wait_for_backend(session: ClientSession, req: web.Request) -> bool:
             log.info("client went away while parked; abandoning %s %s",
                      req.method, req.path)
             return None
-        if await backend_up(session):
+        if await backend_up(session, base):
             waited = WAIT_S - (deadline - time.monotonic())
             log.info("backend back after %.0fs; serving %s %s", waited, req.method, req.path)
             return True
@@ -1354,8 +1362,8 @@ async def handle(req: web.Request) -> web.StreamResponse:
         try:
             up = await backend_up(session)
             route, fwd_body = await decide(st, body, backend_up_now=up)
-            if route == "legacy" and not up:
-                route = "wait"             # fail-open path still waits if down
+            # A "legacy" decision waits inside the fail-open branch below —
+            # on the model's OWN port, never on the default backend's health.
         except Exception as e:
             log.warning("route decision failed (%s); legacy proxy", e)
             route, fwd_body = "legacy", body
@@ -1464,7 +1472,7 @@ async def handle(req: web.Request) -> web.StreamResponse:
                         port_url = backend_for(target)
                         log.warning("forward to gatekeeper failed (%s); fail-open %s",
                                     e, port_url)
-                        if not await backend_up(session):
+                        if not await backend_up(session, port_url):
                             raise
                         resp = await forward_to(session, req, port_url, fwd_body)
                     st.invalidate()
@@ -1537,9 +1545,14 @@ async def handle(req: web.Request) -> web.StreamResponse:
                 asyncio.ensure_future(_finish_cancel())
                 return web.Response(status=499)
             return await fwd_task
-        ok = await backend_up(session)
+        # Fail-open (legacy) target: the model's OWN port from the registry.
+        # Health-gate AND wait on that same port — gating on the shared
+        # :8085 backend while forwarding here parked requests for WAIT_S on
+        # an unrelated engine's health (fixed 2026-12-03).
+        legacy_base = backend_for(extract_model(body) or st.loaded_text)
+        ok = await backend_up(session, legacy_base)
         if not ok:
-            ok = await wait_for_backend(session, req)
+            ok = await wait_for_backend(session, req, base=legacy_base)
             if ok is None:
                 emit_glaiss_event("request_cancel", model=extract_model(body), phase="backend_wait")
                 return web.Response(status=499)    # client left while parked
@@ -1549,9 +1562,7 @@ async def handle(req: web.Request) -> web.StreamResponse:
                                            f"{WAIT_S:.0f}s (image job in progress?)",
                                "type": "waitroom_timeout"}},
                     status=503)
-        return await forward_to(
-            session, req,
-            backend_for(extract_model(body) or st.loaded_text), body)
+        return await forward_to(session, req, legacy_base, body)
     except Exception as e:
         log.warning("forward failed for %s %s: %s", req.method, req.path, e)
         return web.json_response({"error": {"message": f"waitroom: {e}", "type": "waitroom_error"}},
