@@ -136,12 +136,19 @@ def comfy_state(key):
 
 
 def parked():
+    """Established :8080 connections with both queues empty — clients sitting
+    in the door (parked requests, held forwards). With a state filter `ss`
+    drops the State column, so each line is exactly `Recv-Q Send-Q Local
+    Peer`; the queues are the first two columns (verified live 2026-12-03 —
+    reading p[2]/p[3] hit the address fields and int() always threw, so this
+    counter was permanently 0)."""
     n = 0
     try:
         for line in sh("ss", "-H", "-tn", "state", "established",
                        "sport = :8080").splitlines():
             p = line.split()
-            if len(p) >= 5 and int(p[2]) + int(p[3]) == 0:
+            if (len(p) >= 4 and p[0].isdigit() and p[1].isdigit()
+                    and int(p[0]) + int(p[1]) == 0):
                 n += 1
     except Exception:
         pass
