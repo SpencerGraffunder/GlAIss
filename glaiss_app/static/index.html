@@ -651,12 +651,12 @@ window.setOnDemand=async (name,enabled)=>{
   const apply=(on)=>{ state.modelsSig=null;                 // force the row to repaint
     (state.data?.models||[]).forEach(r=>{ if (r.name===name) r.on_demand=on; });
     if (state.data) renderMonitor(state.data); };
-  apply(!enabled);                                          // optimistic
+  apply(enabled);                                           // optimistic: reflect the click now
   try {
     const d=await post('/api/control/on_demand',{model:name,enabled});
     if (state.data?.model) state.data.model.on_demand_disabled=d.on_demand_disabled||[];
     apply(enabled);
-  } catch(e){ apply(!enabled); alert(e.message); }
+  } catch(e){ apply(!enabled); alert(e.message); }          // revert to the pre-click value
 };
 $('refresh-state').onclick=poll;
 
