@@ -71,23 +71,37 @@ trusted VPN network (in practice: Cloudflare Access on
   State/speed/window columns all have FIXED sizes — a value change repaints
   inside its box (ellipsis guards overflow), and the queue strip is the same
   height with cards or without them.
+- **Last observed load time (Spec 2026-12-02).** Every model row shows
+  `last load 4m12s` left of its Load button: the monitor observes each model
+  unit go `activating → active` and persists the duration in
+  `~/.llama-swap/model-load-times.json`, so the number survives console
+  restarts. A unit the console has only ever seen resident (or never seen
+  load) honestly shows a dash until it watches the next load.
 - **On-demand model switch (the Models tab checkbox).** Off means the door will
   not load that model by itself: a request naming it parks in the queue until
   you switch it back on or load it by hand, while requests behind it for an
   enabled model are admitted ahead of it. A model already generating finishes
   its stream; nothing is unloaded and no unit is touched. CLI equivalent:
   `model-control.py on-demand "<model>" --off`.
-- **DeepSeek V4.1 Flash concurrency:** the door admits one in-flight DeepSeek
-  request at a time, matching the engine's `concurrency.serving: 1`; a second
-  request waits as its own queue entry. Other models keep the arbiter's batch
-  behavior.
+- **DeepSeek V4.1 Flash concurrency:** like every other model (Spec
+  2026-12-04: "the engine should be the one that's limiting and managing the
+  queue"). The door admits all same-model waiters together; the engine's own
+  serving slots decide who computes. The old one-in-flight cap and the
+  reasoning-effort rewrite (`guard_ds_effort`) were both removed — request
+  bodies pass through the door verbatim for every model.
 - Token speed measured **by the engine** (`GET /metrics` on the loaded model's
   port). The console cannot measure traffic it does not carry, so there is no
-  proxy-side estimate any more. Two engine schemas exist and both are parsed:
+  proxy-side estimate any more. Three engine schemas exist and all are parsed:
   Strata reports per-request `decode_tok_s` plus `prompt_read`/`prompt_ms`;
   the DS4 engine (DeepSeek V4.1) reports `prompt_total` + `reused` and a null
   `hit_rate`, so prefill is `(prompt_total - reused) / prompt_ms` and KV reuse is
-  `reused / prompt_total`. A live `tok_s` from the engine's `live` block wins over
+  `reused / prompt_total`; GLM (glm-fast) names the same truth `active` +
+  `prompt_tokens`/`prompt_reused` and only a windowed `prefill_tok_s_mean`.
+  Mainline llama.cpp (`llama-q4`) has **no JSON /metrics** (Prometheus text,
+  and the unit deliberately omits `--metrics`), so its always-on `GET /slots`
+  is normalized instead: `n_prompt_tokens_processed`/`n_prompt_tokens` while
+  reading, `n_decoded` plus poll-delta rates while generating — same card
+  info, every model (Spec 2026-12-01). A live `tok_s` from the engine's `live` block wins over
   the last finished request's average while it is generating. The Metrics chart
   plots decode and prefill on the same canvas: decode axis and label on the left,
   prefill axis and label on the right, each with its own scale.
@@ -288,8 +302,8 @@ unreferenced top-level names (`test_no_dead_code.py`), engine token-speed
 parsing (`test_engine_metrics.py`), per-GPU card/nvidia-smi fallback, Comfy queue
 parsing and door-traffic aggregation (`test_glaiss_stats.py`), monitor routes and
 waitroom event fan-out, hysteresis/lock state, manual-control guards, the removed
-UI controls and the dual-axis token chart, and the DeepSeek one-in-flight queue
-rule. The waitroom's own 119-check suite runs standalone: `python3 llpc/test_waitroom.py`.
+UI controls and the dual-axis token chart. The waitroom's own 121-check suite
+runs standalone: `python3 llpc/test_waitroom.py`.
 No test starts, loads, or stops a production model.
 
 ## Playtest (the agent plays the page before shipping it)
