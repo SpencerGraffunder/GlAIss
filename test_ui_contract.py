@@ -294,16 +294,27 @@ def test_log_dropdown_learns_services_added_after_load():
         "a rebuild must keep a selection that still exists"
 
 
-def test_charts_break_the_line_on_missing_samples():
-    """A null history sample is a MISSING reading, not a value. drawChart
-    must start a new subpath after it (moveTo), never bridge with lineTo —
-    the bridge rendered every missed poll as an instant spike."""
+def test_charts_keep_the_ruled_as_is_null_bridge():
+    """Spec's UI ruling 2026-12-04 on drawChart bridging null samples: 'sounds
+    fine as-is' — an agent must not 'fix' the gap-bridge uninvited. This pin
+    keeps the BRIDGE form until Spec rules otherwise."""
     html, js = _html_and_js()
-    assert "i?g.lineTo(px,py):g.moveTo(px,py)" not in js, \
-        "the index-based move/line choice bridged null gaps"
-    assert "if(v==null){first=true;return;}" in js, \
-        "a null sample must flag the next drawn point as a subpath start"
-    assert "if(first){g.moveTo(px,py);first=false;} else g.lineTo(px,py)" in js
+    assert "i?g.lineTo(px,py):g.moveTo(px,py)" in js, \
+        "drawChart keeps its null-gap bridge (Spec's ruling)"
+    assert "if(v==null){first=true;return;}" not in js, \
+        "the gap-break rewrite was reverted per Spec — do not re-add it"
+
+
+def test_offline_pill_blames_the_right_hop():
+    """A failed console fetch must not read 'waitroom door unreachable'
+    (Spec's UI bug 4): poll-catch sets consoleOk now, and the door message is
+    gated on the console having answered."""
+    html, js = _html_and_js()
+    assert "state.consoleOk=false" in js and "state.doorOk=false" not in js, \
+        "poll-catch must fail consoleOk, never the doorOk flag"
+    assert "if (!state.consoleOk) problems.push('console unreachable — door status unknown');" in js
+    assert "else if (!state.doorOk) problems.push('waitroom door unreachable');" in js, \
+        "the door message is only trusted while the console answers"
 
 
 def test_queue_strip_cannot_be_squeezed_by_tab_content():

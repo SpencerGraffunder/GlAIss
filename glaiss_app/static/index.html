@@ -211,7 +211,7 @@ const tok = x => x==null ? null : Math.round(+x).toLocaleString('en-US');
 // A request stays on screen for this long after its model stops generating.
 const DONE_SHOW_S = 5;
 const state = {data:null, history:{samples:[]}, jobs:[], activeTab:'models', logTimer:null,
-               wsOpen:false, doorOk:true, serving:null, done:[], modelsSig:null,
+               wsOpen:false, doorOk:true, consoleOk:true, serving:null, done:[], modelsSig:null,
                lastPrefill:null, lastDecode:null};
 
 $('queue-title').title = 'The waitroom door owns this queue; GlAIss only reads it. '
@@ -459,7 +459,13 @@ function updateOffline() {
   const el = $('offline');
   const problems = [];
   if (!state.wsOpen) problems.push('console channel down — reconnecting');
-  if (!state.doorOk) problems.push('waitroom door unreachable');
+  // The pill must blame the right hop (Spec's UI bug 4): a failed console
+  // fetch used to set doorOk and read "waitroom door unreachable" during a
+  // console/network outage. doorOk is only ever the console's OWN probe of
+  // the door (collectors.waitroom.ok), so trust it only when the console
+  // itself answered (Spec ruling 2026-12-04).
+  if (!state.consoleOk) problems.push('console unreachable — door status unknown');
+  else if (!state.doorOk) problems.push('waitroom door unreachable');
   if (!problems.length) { el.classList.remove('show'); return; }
   $('offline-text').textContent = problems.join(' · ');
   el.classList.add('show');
@@ -700,10 +706,7 @@ async function pollLogs(){
     if ($('log-follow').checked && atBottom) box.scrollTop = box.scrollHeight;
   }catch(e){$('log-status').textContent='logs unavailable';}
 }
-function drawChart(id,key,color,scaleTotal){ const c=$(id), dpr=devicePixelRatio||1; c.width=c.clientWidth*dpr;c.height=c.clientHeight*dpr; const g=c.getContext('2d'); g.scale(dpr,dpr); const w=c.clientWidth,h=c.clientHeight; g.clearRect(0,0,w,h); const xs=(state.history.samples||[]); if(!xs.length)return; const vals=xs.map(x=>x[key]).filter(v=>v!=null); if(vals.length<2)return; const max=scaleTotal||Math.max(...vals,1), min=0; g.strokeStyle='#272e38';g.lineWidth=1; for(let i=0;i<=3;i++){let y=h-(i/3)*h;g.beginPath();g.moveTo(34,y);g.lineTo(w-4,y);g.stroke();g.fillStyle='#667281';g.fillText(Math.round(max*i/3),0,y-3)} g.beginPath(); // A null sample is a MISSING reading, not a value: break the
-// line there instead of bridging it with a straight segment, which drew an
-// instant spike/dip across every missed poll (Spec's UI bug 4, 2026-12-04).
-let first=true; xs.forEach((x,i)=>{const v=x[key]; if(v==null){first=true;return;} const px=34+(i/(xs.length-1))*(w-38), py=h-((v-min)/(max-min||1))*(h-10); if(first){g.moveTo(px,py);first=false;} else g.lineTo(px,py)}); g.strokeStyle=color;g.lineWidth=2;g.stroke(); }
+function drawChart(id,key,color,scaleTotal){ const c=$(id), dpr=devicePixelRatio||1; c.width=c.clientWidth*dpr;c.height=c.clientHeight*dpr; const g=c.getContext('2d'); g.scale(dpr,dpr); const w=c.clientWidth,h=c.clientHeight; g.clearRect(0,0,w,h); const xs=(state.history.samples||[]); if(!xs.length)return; const vals=xs.map(x=>x[key]).filter(v=>v!=null); if(vals.length<2)return; const max=scaleTotal||Math.max(...vals,1), min=0; g.strokeStyle='#272e38';g.lineWidth=1; for(let i=0;i<=3;i++){let y=h-(i/3)*h;g.beginPath();g.moveTo(34,y);g.lineTo(w-4,y);g.stroke();g.fillStyle='#667281';g.fillText(Math.round(max*i/3),0,y-3)} g.beginPath(); xs.forEach((x,i)=>{const v=x[key]; if(v==null)return; const px=34+(i/(xs.length-1))*(w-38), py=h-((v-min)/(max-min||1))*(h-10); i?g.lineTo(px,py):g.moveTo(px,py)}); g.strokeStyle=color;g.lineWidth=2;g.stroke(); }
 function renderGpuCards(d){
   const el=$('gpu-cards'), s=d.system||{}, cards=s.gpu_cards||[];
   const pcie=(s.pcie_rx_mb!=null||s.pcie_tx_mb!=null)
@@ -801,7 +804,7 @@ function drawTokenChart(){
 function renderCharts(){ if(state.activeTab!=='metrics')return; const x=state.history.samples||[], last=x[x.length-1]||{}; const pp=lastHistoryValue('prefill_tps') ?? state.lastPrefill; const dec=lastHistoryValue('decode_tps') ?? state.lastDecode; $('power-now').textContent=fmt(last.system_power_ac_w,' W ~')+(last.system_power_w!=null?` · sensors ${fmt(last.system_power_w,'W')}`:''); $('tps-now').textContent=`dec ${fmt(dec)} · pp ${fmt(pp)}`; $('ram-now').textContent=bytes(last.ram_used_bytes); $('vram-now').textContent=`${fmt(last.vram_used_mib,' MiB')}`;
   drawChart('power-chart','system_power_ac_w','#e0ad43'); drawTokenChart(); drawChart('ram-chart','ram_used_bytes','#5aa9e6',last.ram_total_bytes); drawChart('vram-chart','vram_used_mib','#c07de6',last.vram_total_mib);
 }
-async function poll(){ try{const d=await(await fetch('/api/state')).json(); renderMonitor(d); const h=await(await fetch('/api/history?seconds=900')).json(); state.history=h; renderCharts();}catch(e){state.doorOk=false; updateOffline();} }
+async function poll(){ try{const d=await(await fetch('/api/state')).json(); state.consoleOk=true; renderMonitor(d); const h=await(await fetch('/api/history?seconds=900')).json(); state.history=h; renderCharts();}catch(e){state.consoleOk=false; updateOffline();} }
 
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.tabpane').forEach(x=>x.classList.remove('active'));b.classList.add('active');state.activeTab=b.dataset.tab;$('pane-'+state.activeTab).classList.add('active'); if(state.activeTab==='metrics')renderCharts(); if(state.activeTab==='logs')pollLogs();});
 $('log-unit').onchange=pollLogs; $('log-level').onchange=pollLogs; $('log-follow').onchange=()=>state.logTimer&&clearInterval(state.logTimer);

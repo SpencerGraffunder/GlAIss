@@ -99,19 +99,21 @@ CONTRACT_JS = """
     new Function('loadModel', 'return ' + attr)(v => { captured = v; });
     R.apos_ok = captured === name;
     R.apos = { attr: attr, captured: captured };
-    // (2) drawChart must BREAK the line at missing samples, not bridge.
-    const hist = state.history;
-    state.history = { samples: [{v:10},{v:20},{v:null},{v:null},{v:15},{v:25}] };
-    const seq = [];
-    const proto = CanvasRenderingContext2D.prototype;
-    const oM = proto.moveTo, oL = proto.lineTo;
-    proto.moveTo = function(){ seq.push('M'); return oM.apply(this, arguments); };
-    proto.lineTo = function(){ seq.push('L'); return oL.apply(this, arguments); };
-    try { drawChart('power-chart', 'v', '#fff'); }
-    finally { proto.moveTo = oM; proto.lineTo = oL; state.history = hist; }
-    const series = seq.slice(-4).join('');
-    R.gap_ok = series === 'MLML';      // old code drew 'MLLL' (bridged spike)
-    R.series_ops = series;
+    // (2) Offline pill blames the right hop: console down must NOT read
+    // "waitroom door unreachable"; door down (console up) must.
+    const sw = { ws: state.wsOpen, door: state.doorOk, con: state.consoleOk };
+    const txt = () => document.getElementById('offline-text').textContent;
+    state.wsOpen = true; state.consoleOk = false; state.doorOk = false; updateOffline();
+    const consoleDown = txt();
+    state.consoleOk = true; state.doorOk = false; updateOffline();
+    const doorDown = txt();
+    document.getElementById('offline').classList.remove('show');
+    state.wsOpen = sw.ws; state.doorOk = sw.door; state.consoleOk = sw.con;
+    updateOffline();
+    R.pill_ok = consoleDown.includes('console unreachable')
+             && !consoleDown.includes('waitroom door')
+             && doorDown.includes('waitroom door unreachable');
+    R.pill = { consoleDown: consoleDown, doorDown: doorDown };
     // (3) log-unit dropdown learns services added after load, keeps selection.
     const sel = document.getElementById('log-unit');
     renderServices([{ display: 'aaa.service' }]);
@@ -242,7 +244,9 @@ def run(url: str, out: Path) -> int:
                   not any(("request" in c["m_text"]) or ("id " in c["m_text"]) for c in all_cards))
         # the real 2 s poll must restore server state; the synthetic model may
         # linger up to DONE_SHOW_S=5 s as a done card, then must be gone.
-        time.sleep(7.0)
+        # 9 s (not 7): worst case is a full 2 s poll interval before the drop
+        # starts counting, so 7.0 sat exactly on the boundary and flaked.
+        time.sleep(9.0)
         gone = page.evaluate("() => ![...document.querySelectorAll('#queue-boxes .qbox')]"
                              ".some(b => b.textContent.includes('Playtest Model'))")
         check("real poll restores server state", gone)
@@ -256,8 +260,8 @@ def run(url: str, out: Path) -> int:
         else:
             check("model names with apostrophes survive onclick",
                   contract.get("apos_ok"), str(contract.get("apos")))
-            check("charts break the line on missing samples",
-                  contract.get("gap_ok"), "series ops: " + str(contract.get("series_ops")))
+            check("offline pill blames the right hop (console vs door)",
+                  contract.get("pill_ok"), str(contract.get("pill")))
             check("log dropdown learns new services and keeps selection",
                   contract.get("drop_ok"), str(contract.get("drop")))
 
