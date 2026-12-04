@@ -5,6 +5,17 @@ FIRST, then gets implemented, then gets marked fixed. One line per item, newest
 at the bottom of its section. Nothing leaves this file when fixed — status just
 flips, with the commit/deploy reference.
 
+## Open
+
+- **[2026-12-04] q4 shows no lifetime avg dec/pp** — the Models-tab averages
+  fold strata-schema JSON `/metrics` totals, which mainline llama.cpp does not
+  publish (Prometheus-only, `--metrics` off by design); the `/slots` parity
+  work (`caa6f41`) covers cards + live rates only, so Qwen4 never enters
+  `model-token-stats.json`. Fix: synthesize strata-schema `totals` from
+  observed /slots deltas in `parse_slots_metrics` (finalized tasks + capped
+  in-flight partials) so the existing per-poll `fold_engine_totals`
+  accumulates them like every other engine.
+
 ## Fixed
 
 - **[2026-12-03] slot-watchdog `parked()` counted nothing** — read the wrong

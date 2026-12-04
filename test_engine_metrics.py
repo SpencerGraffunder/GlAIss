@@ -132,9 +132,9 @@ def test_glm_metrics_fold_gives_cards_the_same_info_as_strata():
 # ---- mainline llama.cpp (llama-q4): /slots normalization ------------------
 # Real field names from ~/llama-q4 tools/server/server-context.cpp slot.to_json.
 
-def _q4_slot(processed, total, decoded, cached=0, slot_id=0):
+def _q4_slot(processed, total, decoded, cached=0, slot_id=0, task_id=10):
     return [{"id": slot_id, "n_ctx": 262144, "speculative": True,
-             "is_processing": True, "id_task": 10,
+             "is_processing": True, "id_task": task_id,
              "n_prompt_tokens": total, "n_prompt_tokens_processed": processed,
              "n_prompt_tokens_cache": cached, "params": {},
              "next_token": [{"has_next_token": decoded > 0, "has_new_line": False,
@@ -143,34 +143,90 @@ def _q4_slot(processed, total, decoded, cached=0, slot_id=0):
 
 def test_llama_slots_read_like_strata_cards():
     p1 = _q4_slot(8000, 40000, 0, cached=30000)
-    out1, prev = C.parse_slots_metrics(p1, {}, 100.0)
+    out1, prev, _ = C.parse_slots_metrics(p1, {}, 100.0)
     assert out1["ok"] is True and out1["phase"] == "reading"
     assert out1["live_prompt_total"] == 40000 and out1["live_prompt_read"] == 8000
     assert out1["cache_hit_rate"] == 0.75, \
-        "n_prompt_tokens_cache/n_prompt_tokens is the same KV-reuse truth "\
+        "n_prompt_tokens_cache/n_prompt_tokens is the same KV-reuse truth " \
         "strata's hit_rate feeds the card"
     assert out1["prefill_tps"] is None, "first sample has no delta — no rate yet"
 
-    out2, prev2 = C.parse_slots_metrics(_q4_slot(13000, 40000, 0, 30000), prev, 102.5)
+    out2, prev2, _ = C.parse_slots_metrics(_q4_slot(13000, 40000, 0, 30000), prev, 102.5)
     assert out2["prefill_tps"] == 2000, "5000 recomputed tokens / 2.5 s"
 
-    gen, prev3 = C.parse_slots_metrics(_q4_slot(40000, 40000, 40, 39000), prev2, 105.0)
+    gen, prev3, _ = C.parse_slots_metrics(_q4_slot(40000, 40000, 40, 39000), prev2, 105.0)
     assert gen["phase"] == "generating" and gen["decode_tps"] == 16
     assert gen["live_generated"] == 40 and gen["live_tok_s"] == 16.0
 
     idle_payload = [{"id": 0, "is_processing": False, "n_ctx": 262144}]
-    idle, prev4 = C.parse_slots_metrics(idle_payload, prev3, 107.5)
+    idle, prev4, _ = C.parse_slots_metrics(idle_payload, prev3, 107.5)
     assert idle["phase"] == "idle" and idle["live_running"] == 0
     assert prev4 == {}
 
 
 def test_llama_slots_prefer_the_reading_slot():
     payload = (_q4_slot(40000, 40000, 12, slot_id=0) + _q4_slot(900, 5000, 0, slot_id=1))
-    out, _ = C.parse_slots_metrics(payload, {}, 50.0)
+    out, _, _ = C.parse_slots_metrics(payload, {}, 50.0)
     assert out["live_running"] == 2
     assert out["phase"] == "reading" and out["live_prompt_total"] == 5000, \
-        "with --parallel >1 the slot still reading its prompt is the honest "\
+        "with --parallel >1 the slot still reading its prompt is the honest " \
         "progress source for the active card"
+
+
+def test_llama_slots_totals_fold_into_lifetime_averages(tmp_path):
+    """Mainline engines earn the same all-time averages: /slots deltas
+    synthesize strata-schema totals and fold_engine_totals accumulates them."""
+    from glaiss_app import model_state as MS
+    stats = tmp_path / "token-stats.json"
+    # One task: reading (2 polls) -> generating (2 polls) -> idle finalization
+    out1, prev, cum = C.parse_slots_metrics(_q4_slot(8000, 40000, 0, cached=30000), {}, 100.0)
+    t0 = out1["totals"]
+    assert t0["requests"] == 0 and t0["since"] == 100.0
+    assert t0["prompt_tokens"] == 38000 and t0["reused"] == 30000, \
+        "in-flight partial: processed+cached, capped at the task total"
+    out2, prev, cum = C.parse_slots_metrics(_q4_slot(24000, 40000, 0, cached=30000), prev, 102.0, cum)
+    assert out2["phase"] == "reading"
+    out3, prev, cum = C.parse_slots_metrics(_q4_slot(40000, 40000, 0, cached=30000), prev, 104.0, cum)
+    assert out3["phase"] == "generating"
+    out4, prev, cum = C.parse_slots_metrics(_q4_slot(40000, 40000, 20, cached=30000), prev, 106.0, cum)
+    idle = [{"id": 0, "is_processing": False, "n_ctx": 262144}]
+    out5, _prev, cum = C.parse_slots_metrics(idle, prev, 108.0, cum)
+    t = out5["totals"]
+    assert out5["phase"] == "idle"
+    assert t["requests"] == 1
+    assert t["prompt_tokens"] == 40000 and t["reused"] == 30000
+    assert t["output_tokens"] == 20
+    # Poll-granularity time: reading 100->102 (2 s); the 102->104 and 104->106
+    # intervals attribute to generating (phase flips at 104).
+    assert t["prompt_ms"] == 2000.0 and t["decode_ms"] == 4000.0
+
+    MS.fold_engine_totals("Qwen 4.0 35B A3B Q4", t, path=stats)
+    row = MS.read_token_stats(path=stats)["Qwen 4.0 35B A3B Q4"]
+    assert row["avg_decode_tps"] == 5.0      # 20 tokens / 4.0 s
+    assert row["avg_prefill_tps"] == 5000.0  # (40000-30000) recomputed / 2.0 s
+    assert row["requests"] == 1
+
+
+def test_llama_slots_totals_monotonic_across_task_switch():
+    """A new task finalizes the old one inside the poll; every counter stays
+    non-decreasing (fold_engine_totals rejects a run that goes backwards)."""
+    out1, prev, cum = C.parse_slots_metrics(_q4_slot(20000, 40000, 0, cached=10000), {}, 100.0)
+    out2, prev, cum = C.parse_slots_metrics(_q4_slot(40000, 40000, 50, 10000), prev, 102.0, cum)
+    t1 = out2["totals"]
+    # Task 11 starts within the same poll gap (no idle sighting): finalize 10,
+    # init 11.
+    out3, prev, cum = C.parse_slots_metrics(_q4_slot(500, 5000, 0, cached=0, task_id=11), prev, 104.0, cum)
+    t2 = out3["totals"]
+    assert t2["requests"] == 1, "task 10 finalized, task 11 in flight"
+    # Idle finalizes task 11.
+    out4, _prev, cum = C.parse_slots_metrics([{"id": 0, "is_processing": False}], prev, 106.0, cum)
+    t3 = out4["totals"]
+    assert t3["requests"] == 2
+    assert t3["prompt_tokens"] == 45000 and t3["output_tokens"] == 50
+    keys = ("requests", "prompt_tokens", "reused", "output_tokens", "prompt_ms", "decode_ms")
+    for before, after in ((t1, t2), (t2, t3)):
+        for k in keys:
+            assert after[k] >= before[k], f"{k} went backwards: {before[k]} -> {after[k]}"
 
 
 def test_note_unit_load_phase_measures_activating_to_active():

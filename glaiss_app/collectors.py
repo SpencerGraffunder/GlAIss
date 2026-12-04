@@ -302,6 +302,11 @@ SLOTS_UNITS = {"llama-q4"}
 # {slot_id: (ts, prompt_processed, decoded_tokens)} between polls — the source
 # of the delta rates mainline llama.cpp does not publish itself.
 SLOTS_RATE_PREV: Dict[Any, tuple] = {}
+# Per-unit lifetime accumulator {unit: state} for the synthesized totals below.
+# In-memory: a console restart re-baselines the run's `since` (accepted loss —
+# at most the seconds between the last fold and the restart, same class as an
+# engine death, which fold_engine_totals already tolerates by design).
+SLOTS_CUM: Dict[str, Dict[str, Any]] = {}
 
 _SLOTS_BASE = {
     "ok": False, "error": None, "decode_tps": None, "prefill_tps": None,
@@ -316,27 +321,99 @@ _SLOTS_BASE = {
 SLOTS_IDLE = dict(_SLOTS_BASE, ok=False, error="no slot data")
 
 
-def parse_slots_metrics(payload: Any, prev: Dict[Any, tuple],
-                        now: float) -> tuple:
+def _slots_cum_init(now: float) -> Dict[str, Any]:
+    """Fresh per-unit accumulator: finalized sums + one in-flight task slot."""
+    return {"since": now, "requests": 0, "prompt_tokens": 0, "reused": 0,
+            "output_tokens": 0, "prompt_ms": 0.0, "decode_ms": 0.0,
+            "task": None, "task_ts": 0.0, "task_total": 0, "task_cached": 0,
+            "task_processed": 0, "task_decoded": 0, "task_read_s": 0.0,
+            "task_gen_s": 0.0}
+
+
+def _slots_task_finalize(c: Dict[str, Any]) -> None:
+    """Move the observed in-flight task into the finalized sums (idempotent).
+
+    The task's FULL totals enter here, so prompt_read lands on the strata
+    truth: prompt_tokens - reused == the tokens actually recomputed. Time is
+    whatever the busy polls attributed to it (never padded with idle seconds).
+    """
+    if c.get("task") is None:
+        return
+    c["requests"] = int(c.get("requests") or 0) + 1
+    c["prompt_tokens"] += int(c.get("task_total") or 0)
+    c["reused"] += int(c.get("task_cached") or 0)
+    c["output_tokens"] += int(c.get("task_decoded") or 0)
+    c["prompt_ms"] += float(c.get("task_read_s") or 0.0) * 1000.0
+    c["decode_ms"] += float(c.get("task_gen_s") or 0.0) * 1000.0
+    c.update({"task": None, "task_ts": 0.0, "task_total": 0, "task_cached": 0,
+              "task_processed": 0, "task_decoded": 0, "task_read_s": 0.0,
+              "task_gen_s": 0.0})
+
+
+def _slots_totals(c: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Strata-schema lifetime totals: finalized sums + the in-flight partial.
+
+    The partial's prompt tokens are capped at the task total so every counter
+    stays monotonic across the partial→finalized transition (fold_engine_totals
+    rejects a run whose counters go backwards). None until something real was
+    observed, so a freshly loaded idle engine creates no phantom zero row.
+    """
+    busy = c.get("task") is not None
+    if not busy and not c.get("requests") and not any(
+            c.get(k) for k in ("prompt_tokens", "output_tokens", "prompt_ms", "decode_ms")):
+        return None
+    p_tok = (min(int(c.get("task_processed") or 0) + int(c.get("task_cached") or 0),
+                 int(c.get("task_total") or 0)) if busy else 0)
+    return {
+        "requests": int(c.get("requests") or 0),
+        "prompt_tokens": int(c.get("prompt_tokens") or 0) + p_tok,
+        "reused": int(c.get("reused") or 0) + (int(c.get("task_cached") or 0) if busy else 0),
+        "output_tokens": int(c.get("output_tokens") or 0) + (int(c.get("task_decoded") or 0) if busy else 0),
+        "prompt_ms": float(c.get("prompt_ms") or 0.0) + (float(c.get("task_read_s") or 0.0) * 1000.0 if busy else 0.0),
+        "decode_ms": float(c.get("decode_ms") or 0.0) + (float(c.get("task_gen_s") or 0.0) * 1000.0 if busy else 0.0),
+        "since": c.get("since"),
+    }
+
+
+def parse_slots_metrics(payload: Any, prev: Dict[Any, tuple], now: float,
+                        cum: Optional[Dict[str, Any]] = None) -> tuple:
     """Normalize mainline llama.cpp ``GET /slots`` into the engine-metrics shape.
 
     A busy slot reports ``n_prompt_tokens`` (total), ``n_prompt_tokens_processed``
     (recomputed — KV-cached tokens never count here, so this IS the strata
     ``prompt_read`` truth) and ``next_token[0].n_decoded``. Rates are deltas
     between successive console polls; the returned prev-map carries the sample
-    forward. Returns ``(out, new_prev)`` so the function stays pure/testable.
+    forward. Returns ``(out, new_prev, new_cum)`` so the function stays
+    pure/testable.
+
+    ``cum`` is the per-unit lifetime accumulator; strata-schema ``totals`` are
+    synthesized onto ``out`` from it so the monitor's existing
+    ``fold_engine_totals`` call gives mainline engines the same all-time
+    averages as strata (Spec 2026-12-04: q4 had no avg dec/pp because the
+    folder only understood the JSON /metrics totals mainline does not publish).
+    A task finalizes when its ``id_task`` changes or the slot goes idle;
+    time is attributed at poll granularity (~2 s) — honest for the minute-scale
+    work these units serve, coarse for sub-poll requests. Multi-slot mainline
+    engines account for the selected slot only (llama-q4 runs --parallel 1, so
+    that is the whole truth).
     """
     out = dict(_SLOTS_BASE)
+    if not isinstance(cum, dict):
+        cum = _slots_cum_init(now)
     if not isinstance(payload, list) or not payload:
         out["error"] = "engine returned no slots data"
-        return out, {}
+        return out, {}, cum
     busy = [s for s in payload if isinstance(s, dict) and s.get("is_processing")]
     new_prev: Dict[Any, tuple] = {}
     out.update({"ok": True, "error": None, "source": "engine/slots",
                 "live_running": len(busy), "live_queued": 0})
     if not busy:
+        # The slot went idle: the in-flight task finished between polls.
+        # Finalize it with the counters we last observed.
+        _slots_task_finalize(cum)
         out["phase"] = "idle"
-        return out, new_prev
+        out["totals"] = _slots_totals(cum)
+        return out, new_prev, cum
 
     # One serving slot is the engine's whole story for this single-conversation
     # unit (--parallel 1); prefer the slot still reading its prompt.
@@ -367,6 +444,28 @@ def parse_slots_metrics(payload: Any, prev: Dict[Any, tuple],
                 decode = (decoded - p_dec) / dt
     new_prev[slot.get("id")] = (now, processed, decoded)
 
+    # Lifetime accounting: track the in-flight task, attribute poll intervals
+    # to reading/generating, and carry the partials onto the synthesized totals.
+    task_id = slot.get("id_task")
+    if task_id is not None:
+        if cum.get("task") != task_id:
+            _slots_task_finalize(cum)
+            cum.update({"task": task_id, "task_ts": now, "task_total": total,
+                        "task_cached": cached, "task_processed": processed,
+                        "task_decoded": decoded, "task_read_s": 0.0,
+                        "task_gen_s": 0.0})
+        else:
+            dt = max(0.0, now - float(cum.get("task_ts") or now))
+            cum["task_ts"] = now
+            cum["task_total"] = max(int(cum.get("task_total") or 0), total)
+            cum["task_cached"] = max(int(cum.get("task_cached") or 0), cached)
+            cum["task_processed"] = max(int(cum.get("task_processed") or 0), processed)
+            cum["task_decoded"] = max(int(cum.get("task_decoded") or 0), decoded)
+            if phase == "reading":
+                cum["task_read_s"] = float(cum.get("task_read_s") or 0.0) + dt
+            else:
+                cum["task_gen_s"] = float(cum.get("task_gen_s") or 0.0) + dt
+
     out.update({
         "phase": phase, "live_state": phase,
         "live_prompt_total": total or None, "live_prompt_read": processed,
@@ -378,8 +477,9 @@ def parse_slots_metrics(payload: Any, prev: Dict[Any, tuple],
         "generated": decoded or None,
         "cache_hit_rate": (cached / total) if total and cached else None,
         "requests": len(busy),
+        "totals": _slots_totals(cum),
     })
-    return out, new_prev
+    return out, new_prev, cum
 
 
 def note_unit_load_phase(phases: Dict[str, Dict[str, Any]], unit: str,
@@ -426,14 +526,17 @@ async def engine_metrics(port: Optional[int], api_key: Optional[str] = None,
         return {"ok": False, "error": "no engine port for the loaded model", "decode_tps": None, "prefill_tps": None}
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
     if unit in SLOTS_UNITS:
-        global SLOTS_RATE_PREV
+        global SLOTS_RATE_PREV, SLOTS_CUM
         resp = await http_json(f"http://127.0.0.1:{port}/slots", headers=headers, timeout=ENGINE_METRICS_TIMEOUT)
         if not resp.get("ok"):
             err = resp.get("error")
             out = dict(SLOTS_IDLE)
             out["error"] = err if isinstance(err, str) else json.dumps(err)[:200]
             return out
-        parsed, SLOTS_RATE_PREV = parse_slots_metrics(resp.get("data"), SLOTS_RATE_PREV, time.time())
+        key = str(unit)
+        parsed, SLOTS_RATE_PREV, cum = parse_slots_metrics(
+            resp.get("data"), SLOTS_RATE_PREV, time.time(), SLOTS_CUM.get(key))
+        SLOTS_CUM[key] = cum
         return parsed
     resp = await http_json(f"http://127.0.0.1:{port}/metrics", headers=headers, timeout=ENGINE_METRICS_TIMEOUT)
     parsed = parse_engine_metrics(resp.get("data") if resp.get("ok") else None)

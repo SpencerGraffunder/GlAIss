@@ -101,7 +101,10 @@ trusted VPN network (in practice: Cloudflare Access on
   and the unit deliberately omits `--metrics`), so its always-on `GET /slots`
   is normalized instead: `n_prompt_tokens_processed`/`n_prompt_tokens` while
   reading, `n_decoded` plus poll-delta rates while generating — same card
-  info, every model (Spec 2026-12-01). A live `tok_s` from the engine's `live` block wins over
+  info, every model (Spec 2026-12-01). The parser also synthesizes
+  strata-schema `totals` from the observed deltas (finalized tasks + in-flight
+  partials capped at the task total), so mainline engines fold into the same
+  all-time avg dec/pp sums as everything else (Spec 2026-12-04). A live `tok_s` from the engine's `live` block wins over
   the last finished request's average while it is generating. The Metrics chart
   plots decode and prefill on the same canvas: decode axis and label on the left,
   prefill axis and label on the right, each with its own scale.
