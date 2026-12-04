@@ -82,6 +82,12 @@ flips, with the commit/deploy reference.
   in-flight partials), so the existing per-poll `fold_engine_totals`
   accumulates them like every other engine. `4c333c4`; suite 76/76; live via
   `install.sh web`.
+- **[2026-12-04] slots phase stayed "reading" on KV-cached prompts** —
+  `n_prompt_processed` counts only recomputed tokens, so on a cached prompt it
+  never reaches `n_prompt_tokens`; the old `processed < total` test pinned the
+  phase through generation and misattributed decode time to reading (q4's
+  first live task: 514 tokens, `decode_ms` 0). Phase now flips on
+  `decoded > 0`. `1b184c4`; suite 77/77; live via `install.sh web`.
 
 ## Decisions (no change)
 
