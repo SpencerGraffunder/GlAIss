@@ -18,7 +18,8 @@ class ConsoleLike:
 
 def make_monitor(tmp_path: Path, monkeypatch):
     for attr in ("DEFAULT_LOCK_FILE", "DEFAULT_MANUAL_FILE", "DEFAULT_ONDEMAND_FILE",
-                 "DEFAULT_SCHEDULE_FILE", "DEFAULT_TOKEN_STATS_FILE"):
+                 "DEFAULT_SCHEDULE_FILE", "DEFAULT_TOKEN_STATS_FILE",
+                 "DEFAULT_LOAD_TIMES_FILE"):
         monkeypatch.setattr(state, attr, tmp_path / attr.lower())
     c = ConsoleLike()
     monitor.install(c)
