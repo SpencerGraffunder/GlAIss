@@ -5,17 +5,6 @@ FIRST, then gets implemented, then gets marked fixed. One line per item, newest
 at the bottom of its section. Nothing leaves this file when fixed — status just
 flips, with the commit/deploy reference.
 
-## Open
-
-- **[2026-12-04] q4 shows no lifetime avg dec/pp** — the Models-tab averages
-  fold strata-schema JSON `/metrics` totals, which mainline llama.cpp does not
-  publish (Prometheus-only, `--metrics` off by design); the `/slots` parity
-  work (`caa6f41`) covers cards + live rates only, so Qwen4 never enters
-  `model-token-stats.json`. Fix: synthesize strata-schema `totals` from
-  observed /slots deltas in `parse_slots_metrics` (finalized tasks + capped
-  in-flight partials) so the existing per-poll `fold_engine_totals`
-  accumulates them like every other engine.
-
 ## Fixed
 
 - **[2026-12-03] slot-watchdog `parked()` counted nothing** — read the wrong
@@ -83,6 +72,16 @@ flips, with the commit/deploy reference.
   (`~/.llama-swap/model-load-times.json`); each model row shows
   `last load 4m12s` left of its Load button. `caa6f41`; live — first real
   numbers appear on the next load the console watches (honest `—` until then).
+
+- **[2026-12-04] q4 showed no lifetime avg dec/pp** — the Models-tab averages
+  fold strata-schema JSON `/metrics` totals, which mainline llama.cpp does not
+  publish (Prometheus-only, `--metrics` off by design); the `/slots` parity
+  work (`caa6f41`) covered cards + live rates only, so Qwen4 never entered
+  `model-token-stats.json`. Fixed: `parse_slots_metrics` now synthesizes
+  strata-schema `totals` from observed /slots deltas (finalized tasks + capped
+  in-flight partials), so the existing per-poll `fold_engine_totals`
+  accumulates them like every other engine. `4c333c4`; suite 76/76; live via
+  `install.sh web`.
 
 ## Decisions (no change)
 
