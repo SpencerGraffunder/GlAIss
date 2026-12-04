@@ -53,7 +53,7 @@ def test_monitor_history_and_lock_state(tmp_path, monkeypatch):
     async def fake_registry():
         return m.registry_models, None
 
-    async def fake_engine(port, key=None):
+    async def fake_engine(port, key=None, unit=None):
         assert port == 8085, "token speed must be read from the loaded model's engine"
         return {"ok": True, "error": None, "decode_tps": 64.2, "prefill_tps": 102.9,
                 "phase": "generating", "cache_hit_rate": 0.68,
@@ -356,7 +356,7 @@ def test_model_rows_show_all_time_averages_that_survive_model_change(tmp_path, m
     totals_a = {"since": 100.0, "requests": 10, "prompt_tokens": 15000, "reused": 5000,
                 "output_tokens": 600, "prompt_ms": 4000.0, "decode_ms": 10000.0}
 
-    async def fake_engine_metrics(port, key):
+    async def fake_engine_metrics(port, key, unit=None):
         return {"ok": True, "decode_tps": 66, "prefill_tps": 1500,
                 "prompt_total": 5000, "reused_tokens": 2000, "prompt_read": 3000,
                 "prompt_tokens": 6000, "totals": dict(totals_a),
@@ -409,7 +409,7 @@ def test_model_rows_show_all_time_averages_that_survive_model_change(tmp_path, m
     async def fake_waitroom_b():
         return {"loaded_model": "Media B", "active": "Media B", "inflight": 1, "waiting": []}
 
-    async def fake_engine_metrics_b(port, key):
+    async def fake_engine_metrics_b(port, key, unit=None):
         # strata-style schema: no explicit reused — the cached share must be
         # derived as total minus recomputed.
         return {"ok": True, "decode_tps": 9, "prefill_tps": 120,

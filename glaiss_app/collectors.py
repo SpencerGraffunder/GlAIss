@@ -296,16 +296,145 @@ def gpu_cards_from_engine(payload: Any) -> Dict[str, Any]:
     return {"gpu_cards": cards, "pcie_rx_mb": agg("gpu_pcie_rx_mb"), "pcie_tx_mb": agg("gpu_pcie_tx_mb")}
 
 
-async def engine_metrics(port: Optional[int], api_key: Optional[str] = None) -> Dict[str, Any]:
+# Engines whose /metrics is Prometheus-only (mainline llama.cpp): their live
+# truth is normalized from GET /slots instead (see engine_metrics).
+SLOTS_UNITS = {"llama-q4"}
+# {slot_id: (ts, prompt_processed, decoded_tokens)} between polls — the source
+# of the delta rates mainline llama.cpp does not publish itself.
+SLOTS_RATE_PREV: Dict[Any, tuple] = {}
+
+_SLOTS_BASE = {
+    "ok": False, "error": None, "decode_tps": None, "prefill_tps": None,
+    "phase": None, "prompt_tokens": None, "prompt_read": None, "generated": None,
+    "cache_hit_rate": None, "requests": 0, "lifetime_requests": None, "source": None,
+    "gpu_cards": [], "pcie_rx_mb": None, "pcie_tx_mb": None,
+    "live_state": None, "live_prompt_read": None, "live_prompt_total": None,
+    "live_generated": None, "live_max_tokens": None, "live_tok_s": None,
+    "live_running": None, "live_queued": None, "totals": None,
+    "prompt_total": None, "reused_tokens": None,
+}
+SLOTS_IDLE = dict(_SLOTS_BASE, ok=False, error="no slot data")
+
+
+def parse_slots_metrics(payload: Any, prev: Dict[Any, tuple],
+                        now: float) -> tuple:
+    """Normalize mainline llama.cpp ``GET /slots`` into the engine-metrics shape.
+
+    A busy slot reports ``n_prompt_tokens`` (total), ``n_prompt_tokens_processed``
+    (recomputed — KV-cached tokens never count here, so this IS the strata
+    ``prompt_read`` truth) and ``next_token[0].n_decoded``. Rates are deltas
+    between successive console polls; the returned prev-map carries the sample
+    forward. Returns ``(out, new_prev)`` so the function stays pure/testable.
+    """
+    out = dict(_SLOTS_BASE)
+    if not isinstance(payload, list) or not payload:
+        out["error"] = "engine returned no slots data"
+        return out, {}
+    busy = [s for s in payload if isinstance(s, dict) and s.get("is_processing")]
+    new_prev: Dict[Any, tuple] = {}
+    out.update({"ok": True, "error": None, "source": "engine/slots",
+                "live_running": len(busy), "live_queued": 0})
+    if not busy:
+        out["phase"] = "idle"
+        return out, new_prev
+
+    # One serving slot is the engine's whole story for this single-conversation
+    # unit (--parallel 1); prefer the slot still reading its prompt.
+    def _processed(s):
+        return int(s.get("n_prompt_tokens_processed") or 0)
+
+    def _total(s):
+        return int(s.get("n_prompt_tokens") or 0)
+
+    slot = min(busy, key=lambda s: 0 if _processed(s) < _total(s) else 1)
+    total, processed = _total(slot), _processed(slot)
+    nt = (slot.get("next_token") or [{}])[0]
+    decoded = int(nt.get("n_decoded") or 0)
+    cached = int(slot.get("n_prompt_tokens_cache") or 0)
+    phase = "reading" if processed < total or decoded == 0 else "generating"
+    if processed >= total and decoded == 0:
+        phase = "generating"  # prompt fully read, first token not out yet
+
+    decode = prefill = None
+    p = prev.get(slot.get("id"))
+    if p:
+        p_ts, p_proc, p_dec = p
+        dt = now - p_ts
+        if dt > 0:
+            if phase == "reading" and processed >= p_proc:
+                prefill = (processed - p_proc) / dt
+            elif phase == "generating" and decoded >= p_dec:
+                decode = (decoded - p_dec) / dt
+    new_prev[slot.get("id")] = (now, processed, decoded)
+
+    out.update({
+        "phase": phase, "live_state": phase,
+        "live_prompt_total": total or None, "live_prompt_read": processed,
+        "live_generated": decoded if decoded else None,
+        "live_tok_s": round(decode, 2) if decode else None,
+        "decode_tps": round(decode, 0) if decode else None,
+        "prefill_tps": round(prefill, 0) if prefill else None,
+        "prompt_tokens": total or None, "prompt_read": processed,
+        "generated": decoded or None,
+        "cache_hit_rate": (cached / total) if total and cached else None,
+        "requests": len(busy),
+    })
+    return out, new_prev
+
+
+def note_unit_load_phase(phases: Dict[str, Dict[str, Any]], unit: str,
+                         state: str, sub_state: str, now: float) -> Optional[float]:
+    """One step of the load-time observer; returns seconds on completion.
+
+    Observed load time = the unit's first ``activating`` sighting to its first
+    ``active`` sighting. ``phases`` is the persistent per-unit observer state
+    (kept by the monitor). The 2 s poll quantum is far below minute-scale
+    model loads, so the measurement is honest to within a poll (Spec 2026-12-02:
+    show the most recent observed load time next to the load button).
+    """
+    cur = phases.get(unit) or {}
+    if state == "active":
+        if cur.get("phase") == "starting":
+            phases[unit] = {"phase": "loaded", "t0": now}
+            return max(0.0, now - float(cur.get("t0") or now))
+        phases.setdefault(unit, {"phase": "loaded", "t0": now})
+        return None
+    if state == "activating":
+        if cur.get("phase") != "starting":
+            phases[unit] = {"phase": "starting", "t0": now}
+        return None
+    phases[unit] = {"phase": "off", "t0": now}
+    return None
+
+
+async def engine_metrics(port: Optional[int], api_key: Optional[str] = None,
+                         unit: Optional[str] = None) -> Dict[str, Any]:
     """Token speed straight from the loaded engine.
 
     This is the ONLY token-speed source: the console never sits in the request
     path (the waitroom door at :8080 is the single proxy), so it cannot observe
     traffic itself.
+
+    Mainline llama.cpp (llama-q4) has no JSON /metrics — its endpoint is
+    Prometheus text AND needs a `--metrics` flag the unit deliberately does
+    not set. Its GET /slots is always on and carries the same live truth
+    (per-slot prompt processed/total, decoded tokens), so those units are
+    normalized from /slots instead (Spec 2026-12-01: every model's card shows
+    the same info).
     """
     if not port:
         return {"ok": False, "error": "no engine port for the loaded model", "decode_tps": None, "prefill_tps": None}
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+    if unit in SLOTS_UNITS:
+        global SLOTS_RATE_PREV
+        resp = await http_json(f"http://127.0.0.1:{port}/slots", headers=headers, timeout=ENGINE_METRICS_TIMEOUT)
+        if not resp.get("ok"):
+            err = resp.get("error")
+            out = dict(SLOTS_IDLE)
+            out["error"] = err if isinstance(err, str) else json.dumps(err)[:200]
+            return out
+        parsed, SLOTS_RATE_PREV = parse_slots_metrics(resp.get("data"), SLOTS_RATE_PREV, time.time())
+        return parsed
     resp = await http_json(f"http://127.0.0.1:{port}/metrics", headers=headers, timeout=ENGINE_METRICS_TIMEOUT)
     parsed = parse_engine_metrics(resp.get("data") if resp.get("ok") else None)
     if not resp.get("ok"):

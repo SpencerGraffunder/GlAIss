@@ -407,6 +407,7 @@ class Monitor:
         self.registry_error: Optional[str] = None
         self.last_refresh = 0.0
         self.last_refresh_error: Optional[str] = None
+        self.load_phases: Dict[str, Dict[str, Any]] = {}
         self.running = False
 
     def hub(self):
@@ -437,6 +438,23 @@ class Monitor:
                 "last": self.journal.last_line(log_unit),
             }
             services.append(await C.service_row(display, canonical, label, self.cache, gpu_apps, logs))
+
+        # Observed load time per model unit: first activating sighting to first
+        # active sighting, persisted so the number survives console restarts
+        # (Spec 2026-12-02: most recent observed load time next to the Load
+        # button). The 2 s poll quantum is noise against minute-scale loads.
+        load_now = time.time()
+        for r in services:
+            unit = r.get("unit")
+            if unit in C.MODEL_PORTS:
+                dur = C.note_unit_load_phase(
+                    self.load_phases, unit, r.get("state") or "",
+                    r.get("sub_state") or "", load_now)
+                if dur is not None:
+                    try:
+                        state.record_load_time(unit, dur, load_now)
+                    except Exception:
+                        pass
 
         comfy_active = any(r.get("unit") == "comfyui" and r.get("state") == "active" for r in services) \
             or bool(waitroom.get("comfy_claimed")) or waitroom.get("desired_unit") == "comfyui"
@@ -486,6 +504,7 @@ class Monitor:
         on_demand_disabled = state.read_on_demand()["disabled"]
         schedule_windows = state.read_schedule()
         token_cache = state.read_token_stats()
+        load_times = state.read_load_times()
         current_loaded_model = waitroom.get("loaded_model") or waitroom.get("active")
         loaded_state = None
         loaded_unit = None
@@ -513,7 +532,8 @@ class Monitor:
         # request path (the waitroom door is the only proxy), so this is the only
         # place a real t/s number can come from.
         loaded_row = C.resolve_registry_model(self.registry_models, current_loaded_model or "") or {}
-        engine = await C.engine_metrics(loaded_row.get("port"), C.read_llama_swap_key())
+        engine = await C.engine_metrics(loaded_row.get("port"), C.read_llama_swap_key(),
+                                        unit=loaded_row.get("unit"))
         # Prompt accounting for the queue boxes: prompt_total is the engine's last
         # measured prefill, prompt_read the tokens it actually recomputed; the
         # cached share is the difference (DS4 names it directly, strata only
@@ -554,6 +574,9 @@ class Monitor:
             row["avg_decode_tps"] = cached.get("avg_decode_tps")
             row["avg_prefill_tps"] = cached.get("avg_prefill_tps")
             row["stats_requests"] = cached.get("requests")
+            lt = load_times.get(row.get("unit") or "") or {}
+            row["last_load_seconds"] = lt.get("seconds")
+            row["last_load_at"] = lt.get("at")
             if name == current_loaded_model:
                 row["decode_tps"] = decode_tps if decode_tps is not None else cached.get("decode_tps")
                 row["prefill_tps"] = prefill_tps if prefill_tps is not None else cached.get("prefill_tps")

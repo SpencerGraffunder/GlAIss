@@ -532,8 +532,17 @@ function renderCurrent(d) {
     <div>Windows</div><div>${wins.length?wins.map(([k,v])=>esc(k)+' '+esc(v.start)+'–'+esc(v.end)+(windowNow(v)?'':' (closed now)')).join('<br>'):'no windows set — models load any time'}</div>`;
 }
 
+// Most recent load THIS console watched for the model (activating -> active,
+// unit-visible only; Spec 2026-12-02: the Load button carries the last
+// observed load time). Fixed-slot text so the row layout never shifts.
+function fmtLoadDur(s){ if (s==null) return '—'; if (s<60) return Math.round(s)+'s'; const m=Math.floor(s/60); const rs=Math.round(s%60); return m+'m'+String(rs).padStart(2,'0')+'s'; }
+function loadTimeText(x){
+  const t = x.last_load_at ? new Date(x.last_load_at*1000).toLocaleTimeString() : '';
+  return `<span class="small" title="${x.last_load_at?'Watched load at '+t:'The console records a load when it watches the unit go from off to active.'}">last load ${fmtLoadDur(x.last_load_seconds)}</span>`;
+}
+
 function modelActions(x){ const dis=x.unlisted?'disabled':'';
- return `<div class="btns"><button class="mini" ${dis} onclick='loadModel(${jsAttr(x.name)})'>Load</button>
+ return `<div class="btns">${loadTimeText(x)}<button class="mini" ${dis} onclick='loadModel(${jsAttr(x.name)})'>Load</button>
   <button class="mini" onclick='unloadModel(${jsAttr(x.name)})'>Unload</button></div>`;
 }
 

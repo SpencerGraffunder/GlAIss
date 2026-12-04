@@ -414,3 +414,13 @@ def test_fresh_mid_generation_anchor_adopts_engine_rate_immediately():
     assert "prev && prev.phase === phase ? prev.rateGen" in js, \
         "phase flip drops the old rate instead of inheriting it"
     assert "phase === 'generating' && tps > 0" in js, "engine tok_s adopted on first sight"
+
+
+def test_load_button_carries_the_last_observed_load_time():
+    """Spec 2026-12-02: most recent observed load time next to the load button."""
+    html = STATIC.read_text()
+    assert "function loadTimeText" in html, \
+        "the chip reads last_load_seconds off the model row the monitor attaches"
+    assert '${loadTimeText(x)}<button class="mini"' in html, \
+        "the chip sits immediately left of the Load button in modelActions"
+    assert "last load " in html

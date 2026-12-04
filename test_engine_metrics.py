@@ -127,3 +127,72 @@ def test_glm_metrics_fold_gives_cards_the_same_info_as_strata():
                        "prompt_read": 1200, "prompt_tokens": 5000, "running": 2}}
     out = C.parse_engine_metrics(strata)
     assert out["live_prompt_read"] == 1200 and out["live_running"] == 2
+
+
+# ---- mainline llama.cpp (llama-q4): /slots normalization ------------------
+# Real field names from ~/llama-q4 tools/server/server-context.cpp slot.to_json.
+
+def _q4_slot(processed, total, decoded, cached=0, slot_id=0):
+    return [{"id": slot_id, "n_ctx": 262144, "speculative": True,
+             "is_processing": True, "id_task": 10,
+             "n_prompt_tokens": total, "n_prompt_tokens_processed": processed,
+             "n_prompt_tokens_cache": cached, "params": {},
+             "next_token": [{"has_next_token": decoded > 0, "has_new_line": False,
+                             "n_remain": 8000, "n_decoded": decoded}]}]
+
+
+def test_llama_slots_read_like_strata_cards():
+    p1 = _q4_slot(8000, 40000, 0, cached=30000)
+    out1, prev = C.parse_slots_metrics(p1, {}, 100.0)
+    assert out1["ok"] is True and out1["phase"] == "reading"
+    assert out1["live_prompt_total"] == 40000 and out1["live_prompt_read"] == 8000
+    assert out1["cache_hit_rate"] == 0.75, \
+        "n_prompt_tokens_cache/n_prompt_tokens is the same KV-reuse truth "\
+        "strata's hit_rate feeds the card"
+    assert out1["prefill_tps"] is None, "first sample has no delta — no rate yet"
+
+    out2, prev2 = C.parse_slots_metrics(_q4_slot(13000, 40000, 0, 30000), prev, 102.5)
+    assert out2["prefill_tps"] == 2000, "5000 recomputed tokens / 2.5 s"
+
+    gen, prev3 = C.parse_slots_metrics(_q4_slot(40000, 40000, 40, 39000), prev2, 105.0)
+    assert gen["phase"] == "generating" and gen["decode_tps"] == 16
+    assert gen["live_generated"] == 40 and gen["live_tok_s"] == 16.0
+
+    idle_payload = [{"id": 0, "is_processing": False, "n_ctx": 262144}]
+    idle, prev4 = C.parse_slots_metrics(idle_payload, prev3, 107.5)
+    assert idle["phase"] == "idle" and idle["live_running"] == 0
+    assert prev4 == {}
+
+
+def test_llama_slots_prefer_the_reading_slot():
+    payload = (_q4_slot(40000, 40000, 12, slot_id=0) + _q4_slot(900, 5000, 0, slot_id=1))
+    out, _ = C.parse_slots_metrics(payload, {}, 50.0)
+    assert out["live_running"] == 2
+    assert out["phase"] == "reading" and out["live_prompt_total"] == 5000, \
+        "with --parallel >1 the slot still reading its prompt is the honest "\
+        "progress source for the active card"
+
+
+def test_note_unit_load_phase_measures_activating_to_active():
+    ph = {}
+    assert C.note_unit_load_phase(ph, "llama-q4", "inactive", "dead", 0) is None
+    assert C.note_unit_load_phase(ph, "llama-q4", "activating", "start-pre", 10) is None
+    assert C.note_unit_load_phase(ph, "llama-q4", "activating", "start", 12) is None
+    dur = C.note_unit_load_phase(ph, "llama-q4", "active", "running", 130)
+    assert dur == 120.0, "t0 stays at the FIRST activating sighting"
+    assert C.note_unit_load_phase(ph, "llama-q4", "active", "running", 200) is None, \
+        "a model staying resident never re-reports a load"
+    assert C.note_unit_load_phase(ph, "llama-q4", "inactive", "dead", 300) is None
+
+
+def test_load_times_roundtrip(tmp_path):
+    from glaiss_app import model_state as MS
+    p = tmp_path / "model-load-times.json"
+    assert MS.read_load_times(path=p) == {}
+    MS.record_load_time("xolotl-dsv41", 61.24, 123.0, path=p)
+    MS.record_load_time("llama-q4", 9.9, 130.0, path=p)
+    got = MS.read_load_times(path=p)
+    assert got["xolotl-dsv41"]["seconds"] == 61.2 and got["xolotl-dsv41"]["at"] == 123.0
+    MS.record_load_time("xolotl-dsv41", 55.0, 400.0, path=p)
+    assert MS.read_load_times(path=p)["xolotl-dsv41"]["seconds"] == 55.0, \
+        "the most recent observed load replaces the previous one"

@@ -57,6 +57,9 @@ DEFAULT_SCHEDULE_FILE = Path(
 DEFAULT_TOKEN_STATS_FILE = Path(
     os.environ.get("MODEL_TOKEN_STATS_FILE", str(DEFAULT_STATE_DIR / "model-token-stats.json"))
 )
+DEFAULT_LOAD_TIMES_FILE = Path(
+    os.environ.get("MODEL_LOAD_TIMES_FILE", str(DEFAULT_STATE_DIR / "model-load-times.json"))
+)
 
 DEFAULT_MANUAL_SUPPRESS_S = float(os.environ.get("MANUAL_CONTROL_SUPPRESS_S", "900"))
 
@@ -306,6 +309,27 @@ def set_model_schedule(
     }
     _write_json_atomic(path or DEFAULT_SCHEDULE_FILE, payload)
     return payload
+
+
+def read_load_times(path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
+    """Last observed load (activating -> active) per model unit."""
+    data = _read_json(path or DEFAULT_LOAD_TIMES_FILE) or {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for unit, row in (data.get("units") or {}).items():
+        if isinstance(row, dict) and isinstance(row.get("seconds"), (int, float)):
+            out[unit] = {"seconds": float(row["seconds"]), "at": row.get("at")}
+    return out
+
+
+def record_load_time(unit: str, seconds: float, at: float,
+                     path: Optional[Path] = None) -> None:
+    """Persist one observed load duration for a model unit."""
+    p = path or DEFAULT_LOAD_TIMES_FILE
+    data = _read_json(p) or {}
+    raw_units = data.get("units")
+    units = raw_units if isinstance(raw_units, dict) else {}
+    units[unit] = {"seconds": round(float(seconds), 1), "at": at}
+    _write_json_atomic(p, {"units": units})
 
 
 def read_token_stats(path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
