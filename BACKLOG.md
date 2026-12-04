@@ -19,60 +19,82 @@ flips, with the commit/deploy reference.
 - **[2026-12-03] on-demand checkbox didn't reflect the click** — the page's
   optimistic update called `apply(!enabled)`, reasserting the pre-click value
   until the next poll. Fixed in `c16f188`; live on the console.
+- **[2026-12-03] DeepSeek 1-in-flight cap in the door** (`DS_CONCURRENCY_ONE`) —
+  Spec: remove it; the engine limits its own queue, like every other model.
+  Removed (set + `_model_limit()`; the pump admits all same-model waiters).
+  `01019e7`; door suite 121/121 incl. `t_no_door_side_cap`; staged, inert until
+  Spec restarts the door.
+- **[2026-12-03] DeepSeek reasoning-effort rewrite in the door**
+  (`guard_ds_effort`) — Spec: harnesses figure effort out; pass through as-is
+  for every model. Deleted with its call site (`t_effort_passthrough` pins that
+  bodies arrive verbatim AND that the guard stays gone). `01019e7`; staged.
+- **[2026-12-03] on-demand/window gate could fail open on alias spellings** —
+  gate now canonicalizes BOTH the file entries and the request name through the
+  catalog (`on_demand_gate`), keeps raw spellings too, fails open when the
+  catalog is down. `01019e7`; `t_gate_matches_any_spelling`; staged.
+- **[2026-12-04] GLM requests never showed the measured cached-prompt info on
+  the cards** (`length x/y` recompute/total) — glm-fast publishes the same
+  truth under different names (`active`, `prompt_tokens`+`prompt_reused`,
+  `prefill_tok_s_mean`); folded into the strata vocabulary in
+  `parse_engine_metrics` (engine at ~/project-maya untouched). `01019e7`; live.
+- **[2026-12-03] generated `onclick` attrs broke on apostrophe model names** —
+  5 builders emitted raw `${JSON.stringify(name)}` into single-quoted attrs;
+  now all pass through `jsAttr`. `01019e7`; contract test + playtest round-trip
+  check; live.
+- **[2026-12-04] VRAM tile showed `0/… GB` when collector data is missing** —
+  `||0` coercion replaced with null pass-through, tile renders `—`. `01019e7`;
+  live.
+- **[2026-12-04] Logs unit dropdown never gained new services** — rebuild is now
+  signature-driven and preserves a still-valid selection. `01019e7`; live.
+- **[2026-12-04] "the queue shows weirdly depending on the tab you're in"** —
+  FOUND AND FIXED: `#queue-strip` was a shrinkable flex item of the
+  overflow-hidden column body, so tall tab content squeezed it per tab
+  (desktop 88→23 px on Logs; phone 19/57/66/76 px) while its 70 px cards
+  clipped. `flex:none` makes it shrink-proof on both axes. `01019e7`; pinned by
+  `test_queue_strip_cannot_be_squeezed_by_tab_content` + per-tab height checks
+  in the playtest (desktop + phone); live.
+- **[2026-12-04] any console fetch failure claimed "waitroom door unreachable"**
+  — poll failures now fail `consoleOk`; the door message only shows while the
+  console itself answers. `e5c6063`; live.
+- **[2026-12-04] llama-q4 invisible on the console after the Qwen4 cutover** —
+  the cutover session left the GlAIss deploy pending; llama-qwen→llama-q4 rows,
+  port map, synthetic probe and journal units shipped. `6e60a81`; live.
+- **[2026-12-01-parity, reopened by audit] llama-q4 cards would load blank** —
+  mainline llama.cpp has no JSON /metrics (Prometheus text; `--metrics` off by
+  design), so the 2026-12-01 "all models show the same card info" rule would
+  break the moment q4 first boots. `GET /slots` (always on) carries
+  `n_prompt_tokens_processed`/`n_decoded` — the same reading/generating truth;
+  `parse_slots_metrics` normalizes it, rates from poll deltas. `caa6f41`; live
+  (adapter fixture-tested; gets its first live card when Spec boots q4).
+- **[2026-12-02] most recent observed load time next to the model load button** —
+  found unshipped in the history audit, now shipped: the monitor observes
+  activating→active per model unit and persists the duration
+  (`~/.llama-swap/model-load-times.json`); each model row shows
+  `last load 4m12s` left of its Load button. `caa6f41`; live — first real
+  numbers appear on the next load the console watches (honest `—` until then).
 
-## Open — model-difference round (2026-12-03, verdicts from Spec)
+## Decisions (no change)
 
-1. **DeepSeek 1-in-flight cap in the door** (`DS_CONCURRENCY_ONE`) — Spec:
-   remove it; the engine should be the one limiting and managing its queue, like
-   every other model. Status: fix in progress.
-2. **DeepSeek reasoning-effort rewrite in the door** (`guard_ds_effort`) —
-   Spec: let the harnesses figure effort out; pass through as-is for all
-   models. Status: fix in progress.
-3. **Media (Comfy) slot protection** — Spec: "sounds fine?" → Agent verdict:
-   keep. It is load-bearing for the single-GPU-slot design (text requests must
-   not eject a live Comfy render); no change.
-4. **On-demand/window gate spelling + parked-waiter semantics** — Spec: resolve
-   as I think best → verdict: keep the parked-waiter semantics (excluded from
-   idle-handoff, re-pumped on re-enable); make the gate match any known
-   spelling of a model (canonicalize through the catalog) so a disabled entry
-   can't fail open on an alias. Status: fix in progress.
-5. **Naming chain for nameless requests** (last-model → intent → default →
-   Qwen fallback) — Spec asked "don't all requests need to name a model?" →
-   answer: no. A request WITHOUT a model is served by whatever is loaded; the
-   chain only decides what a nameless request adopts when the box is empty and
-   a warm is landing. No change; documented here.
+- **Media (Comfy) slot protection** — Spec: "sounds fine?" → verdict: keep.
+  Load-bearing for the single-GPU-slot design (text requests must not eject a
+  live Comfy render); no change.
+- **Naming chain for nameless requests** (last-model → intent → default → Qwen
+  fallback) — answer to Spec's question: no, nameless requests are served by
+  whatever is loaded; the chain only decides what a nameless request adopts
+  when the box is empty and a warm is landing. No change.
+- **Charts bridge null samples across gaps** (line advances x on null) — Spec:
+  "sounds fine as-is". Reverted to the bridge; `e5c6063` pins the bridge form
+  so it can't be "fixed" uninvited.
 
-## Open — UI bug round (2026-12-03, verdicts from Spec)
+## History audit (2026-12-04, per Spec's request)
 
-1. **Generated `onclick` attrs break on apostrophe model names**
-   (`onclick='${JSON.stringify(name)}'` in 5 builders) — Spec: fix. Status: fix
-   in progress.
-2. **VRAM tile shows `0/… GB` instead of `—` when collector data is missing**
-   (`(s.vram_used_mib||0)*1048576`) — Spec: fix. Status: fix in progress.
-3. **Logs unit dropdown never gains new services** (options appended only when
-   exactly 1 option exists) — Spec: fix. Status: fix in progress.
-4. **Any console fetch failure flips the pill to "waitroom door unreachable"**
-   (poll catch sets doorOk) — Spec: fix (split console-unreachable from
-   door-unreachable). Status: fix in progress.
-5. **Charts bridge null samples across gaps** (line advances x on null) —
-   Spec: sounds fine as-is. No change.
-
-## Open — queue display
-
-- **[2026-12-03] "the queue shows weirdly depending on the tab you're in"** —
-  Probed 4 ways on the live page: strip DOM is byte-stable across tabs under
-  frozen state; render cadence is clean on every tab even during a 10/s door
-  event flood; strip scrollLeft persists across the 1 s rebuilds; CSS has no
-  tab-keyed rule touching the strip. Asked Spec for the concrete symptom
-  (2026-12-03); awaiting his answer. NOT FIXED — do not guess a fix.
-- **[2026-12-04] GLM requests never show the measured cached-prompt info on the
-  cards** (`length x/y` — recompute/total); worked on Qwen, so cards are not
-  equal across models. Root cause: the glm-fast engine publishes the same truth
-  under different names — live `active` (not `running`), `prompt_tokens` +
-  `prompt_reused` (not `prompt_total` + `prompt_read`), per-request
-  `prompt_tokens` + `reused`, `prefill_tok_s_mean` (not `prefill_tok_s`) — so
-  the console parser never fills the measured fields and the card sits on the
-  rough `length ~N` estimate forever. Spec: "The cards should have all the same
-  info regardless of model." Fix: fold GLM's names into the strata vocabulary
-  in `parse_engine_metrics` (console-side; the engine at ~/project-maya is the
-  live serving unit — hands off). Status: fix in progress.
+Swept past sessions for GlAIss asks that never completed:
+- 2026-12-01 nine-item UI-stability list: all shipped in that campaign
+  (fixed sizes/10 Hz/waited-time/loading badge/cards-while-unloading); the
+  "27B → Q8" rename item is MOOT — the 27B was deleted in the 2026-12-04 Qwen4
+  cutover. Card parity was the exception that q4 re-opened: fixed above.
+- 2026-12-02 load-time-by-the-load-button: NOT shipped → fixed above.
+- 2026-12-04 Qwen4 cutover's pending "GlAIss deploy": fixed above (`6e60a81`).
+- Door FALLBACK_MODEL "Qwen 3.8 Flash Next Q4" verified still valid (that is
+  the strata31 catalog entry, weights intact — the cutover replaced the :8086
+  llama.cpp slot only).
