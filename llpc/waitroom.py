@@ -149,9 +149,6 @@ LASTMODEL_FILE = os.environ.get(
 SWAP_DESIRED_FILE = os.environ.get(
     "SWAP_DESIRED_FILE", "/home/graffunder/.llama-swap/swap-desired")
 FALLBACK_MODEL = "Qwen 3.8 Flash Next Q4"
-DS_CONCURRENCY_ONE = {
-    "deepseek v4.1 flash", "deepseek-v4.1-flash", "strata-dsv41",
-}
 STATE_TTL_S = 10.0          # cache for catalog / running lookups
 MODEL_SCAN = 262144         # bytes of body scanned for the "model" field
 FULL_PARSE_LIMIT = 8 * 1024 * 1024  # bodies below this get a full json parse
@@ -316,6 +313,50 @@ def model_on_demand(model) -> bool:
         except Exception:
             return True
     return model_in_schedule_window(model)
+
+
+def on_demand_gate(st):
+    """The arbiter's allowed(model) gate, spelling-proof (Spec 2026-12-04).
+
+    The opt-out file and the schedule file hold ONE spelling each (the console
+    writes registry names; the CLI records whatever the operator typed), while
+    the arbiter presents the catalog-canonical id. A file entry written under
+    a catalog ALIAS must therefore still park requests naming the canonical
+    id — and the other way round — so BOTH sides are canonicalized through
+    the catalog before matching; the raw spellings stay in the comparison.
+    Every failure path keeps model_on_demand's fail-open rule: catalog down,
+    mctl missing, or files unreadable => allow, never strand the door.
+    """
+
+    def canon_name(n):
+        try:
+            return (st.resolve(n) if st else None) or n
+        except Exception:
+            return n
+
+    def gate(model) -> bool:
+        canon = canon_name(model)
+        if mctl is None:
+            return True
+        try:
+            spellings = {model, canon}
+            disabled = on_demand_disabled()
+            if disabled:
+                entries = list(disabled) + [canon_name(d) for d in disabled]
+                if any(mctl.on_demand_blocked(s, entries) for s in spellings):
+                    return False
+            windows = schedule_windows()
+            if windows:
+                wide = dict(windows)
+                for k, w in windows.items():
+                    wide.setdefault(canon_name(k), w)
+                if not all(mctl.schedule_allows(s, wide) for s in spellings):
+                    return False
+        except Exception:
+            return True
+        return True
+
+    return gate
 
 
 def lock_rejection_if_needed(st, model_name):
@@ -699,13 +740,6 @@ class Arbiter:
         place in line for visibility but never hold up anyone else."""
         return [e for e in self._q if not self._allowed(e["model"])]
 
-    def _model_limit(self, model):
-        # DeepSeek V4.1 Flash: one in-flight request, matching the engine's
-        # `concurrency.serving: 1`. Other models keep the arbiter's batch behavior.
-        if model and str(model).strip().lower() in DS_CONCURRENCY_ONE:
-            return 1
-        return None
-
     def _admit(self, entry):
         self.inflight += 1
         self.batch_n += 1
@@ -744,11 +778,13 @@ class Arbiter:
             # nobody else is waiting (a single-model box never stalls). Blocked
             # waiters do not count as "somebody else" — they are not next.
             if same and (not self._expired(now) or not self._others_waiting()):
-                limit = self._model_limit(self.active)
-                slots = len(same) if limit is None else max(0, limit - self.inflight)
-                if slots == 0:
-                    return
-                for e in same[:slots]:
+                # NO per-model in-flight cap (Spec 2026-12-04): the door admits
+                # and the ENGINE limits and queues the rest — that is how every
+                # model except DeepSeek already worked, and DeepSeek's engine
+                # declares its own concurrency (concurrency.serving). The old
+                # DS_CONCURRENCY_ONE special case made one model's queue
+                # semantics different from all others; that asymmetry is gone.
+                for e in same:
                     self._q.remove(e)
                     self._admit(e)
                 continue
@@ -1017,29 +1053,6 @@ def set_model(body: bytes, model: str) -> bytes:
         return body[:m.span(1)[0]] + val + body[m.span(1)[1]:]
     except Exception:
         return body
-
-
-# DeepSeek-V4.1 effort guard (2026-11-17): the V4.1 chat template raises on any
-# reasoning_effort word outside low/high/max (docs' "medium" only works as the
-# number 62; "xhigh" is Qwen vocabulary and 400s the whole request). Clients
-# show per-model ladders, but the provider-wide thinking setting in Hermes used
-# to fire the same word at every llpc model — the gate is the last shared
-# choke point, so the rewrite belongs here. Keyed on the RESOLVED target model,
-# never on the word alone: a Qwen request keeps its xhigh untouched.
-DS_EFFORT_TARGETS = {"deepseek v4.1 flash", "deepseek-v4.1-flash", "strata-dsv41"}
-DS_EFFORT_REWRITES = (
-    (re.compile(rb'("reasoning_effort"\s*:\s*)"xhigh"'), rb'\1"high"'),
-    (re.compile(rb'("reasoning_effort"\s*:\s*)"medium"'), rb'\1"62"'),
-)
-
-
-def guard_ds_effort(body: bytes, target) -> bytes:
-    """Neutralize Qwen-only effort words in requests routed to DeepSeek-V4.1."""
-    if not body or not target or str(target).casefold() not in DS_EFFORT_TARGETS:
-        return body
-    for pat, rep in DS_EFFORT_REWRITES:
-        body = pat.sub(rep, body)
-    return body
 
 
 def default_text_name(st: "SwapState") -> str:
@@ -1428,7 +1441,10 @@ async def handle(req: web.Request) -> web.StreamResponse:
                     status=400)
             nm = st.resolve(extract_model(fwd_body))
             target = nm or extract_model(fwd_body) or st.loaded_text
-            fwd_body = guard_ds_effort(fwd_body, target)
+            # The request body reaches the engine as the caller wrote it: the
+            # door never rewrites reasoning_effort (or any other field) per
+            # model. Effort vocabulary is the harness's job, the engine's
+            # template enforces it (Spec 2026-12-04: pass through as-is).
             # FAIR SWAP QUEUE: one model in flight at a time, arrival order,
             # batching while the quantum lasts. Queued callers get a real answer
             # or a clear queue_timeout — never llama-swap's 502 after a wait.
@@ -1629,7 +1645,7 @@ async def _cancel_load(session: ClientSession, st: SwapState, arb, target,
 async def on_startup(app: web.Application) -> None:
     app["session"] = ClientSession()
     app["swap"] = SwapState(app["session"])
-    app["arb"] = Arbiter(allowed=model_on_demand)
+    app["arb"] = Arbiter(allowed=on_demand_gate(app["swap"]))
     log.info("waiting room open on :%s -> gatekeeper %s (fail-open per model "
              "port, cap %.0fs, quantum %.0fs/%d)",
              os.environ.get("WAITROOM_PORT", "8080"), SWAP, WAIT_S,

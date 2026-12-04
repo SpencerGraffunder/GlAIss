@@ -70,3 +70,60 @@ def test_history_records_engine_speed_only():
     assert samples[0]["decode_tps"] == 67.1 and samples[0]["prefill_tps"] == 36.6
     assert samples[0]["token_speed_source"] == "engine/metrics"
     assert samples[1]["decode_tps"] is None and "traffic" not in samples[1]
+
+
+# ── GLM (glm-fast / project-maya) schema ────────────────────────────────────
+# Captured live from :8089/metrics. GLM publishes the same truth under other
+# names: `active` instead of `running`, `prompt_tokens` + `prompt_reused`
+# instead of `prompt_total` + `prompt_read`, and per-request `prompt_tokens` +
+# `reused`. The cards must carry identical measured `length x/y` info for every
+# model (Spec 2026-12-04) — so the parser folds GLM into the strata vocabulary.
+GLM_READING = {
+    "live": {"state": "reading", "phase": "reading the prompt",
+             "prompt_tokens": 101065, "prompt_read": None, "prompt_total": None,
+             "prompt_reused": None, "generated": 0, "max_tokens": 32768,
+             "active": 1, "writing": 0, "queued": 0, "tok_s": None,
+             "prefill_tok_s_mean": 2110.0},
+    "requests": [], "totals": {"requests": 22, "prompt_tokens": 2664849},
+}
+GLM_GENERATING = {
+    "live": {"state": "generating", "phase": "thinking",
+             "prompt_tokens": 101219, "prompt_read": None, "prompt_total": None,
+             "prompt_reused": 101064, "generated": 44, "max_tokens": 32768,
+             "active": 1, "writing": 1, "queued": 0, "tok_s": 16.0},
+    "requests": [{"time": 9.0, "prompt_tokens": 101219, "reused": 101064,
+                  "prompt_ms": 4500.0, "decode_ms": 3000.0,
+                  "decode_tok_s": 61.3, "prefill_tok_s": 34.4, "hit_rate": 0.998}],
+    "totals": {"requests": 23, "prompt_tokens": 2766068},
+}
+
+
+def test_glm_metrics_fold_gives_cards_the_same_info_as_strata():
+    reading = C.parse_engine_metrics(GLM_READING)
+    assert reading["ok"] is True
+    assert reading["live_prompt_total"] == 101065, \
+        "GLM prompt_tokens IS the prompt total — the card shows the measured " \
+        "total from the first sample instead of a rough estimate forever"
+    assert reading["live_prompt_read"] is None, \
+        "no reuse number exists yet mid-read — show total only, never a guess"
+    assert reading["live_running"] == 1, \
+        "GLM `active` is the serving-slot count (strata `running`) — engineSplit " \
+        "must get it or the active card is a guess"
+    assert reading["prefill_tps"] == 2110, \
+        "GLM has no instantaneous prefill rate; its windowed mean is honest"
+
+    gen = C.parse_engine_metrics(GLM_GENERATING)
+    assert gen["live_prompt_read"] == 155, \
+        "recompute = prompt_tokens - prompt_reused once the engine reveals reuse"
+    assert gen["live_prompt_total"] == 101219
+    assert gen["decode_tps"] == 16
+    assert gen["prefill_tps"] == round(155 / 4.5), \
+        "per-request prompt_tokens substitutes for prompt_total in the DS4-style " \
+        "reused derivation already used for DeepSeek"
+    assert gen["cache_hit_rate"] == 0.998
+
+    # Strata's own names must never be overwritten by the fold.
+    strata = {"live": {"state": "reading", "prompt_total": 5000,
+                       "prompt_read": 1200, "prompt_tokens": 5000, "running": 2}}
+    out = C.parse_engine_metrics(strata)
+    assert out["live_prompt_read"] == 1200 and out["live_running"] == 2

@@ -148,6 +148,22 @@ def parse_engine_metrics(payload: Any) -> Dict[str, Any]:
         return out
     live_raw = payload.get("live")
     live: Dict[str, Any] = live_raw if isinstance(live_raw, dict) else {}
+    # GLM (glm-fast) publishes the same slot/reuse truth under different names:
+    # `active` for the serving-slot count (strata: `running`), `prompt_tokens` +
+    # `prompt_reused` for the prompt it is working through (strata:
+    # `prompt_total` + `prompt_read`). Folding them here gives every model's
+    # queue card the same measured `length x/y` info (Spec 2026-12-04: the
+    # cards carry identical info regardless of engine). The reuse split only
+    # appears once the engine has looked the prompt up, so during reading the
+    # card honestly shows just the total until `prompt_reused` populates.
+    if live:
+        if live.get("running") is None and live.get("active") is not None:
+            live["running"] = live["active"]
+        if live.get("prompt_total") is None and live.get("prompt_tokens") is not None:
+            live["prompt_total"] = live["prompt_tokens"]
+        if (live.get("prompt_read") is None and live.get("prompt_total") is not None
+                and live.get("prompt_reused") is not None):
+            live["prompt_read"] = max(0.0, float(live["prompt_total"]) - float(live["prompt_reused"]))
     reqs = [r for r in (payload.get("requests") or []) if isinstance(r, dict)]
     last: Dict[str, Any] = reqs[-1] if reqs else {}
     if not live and not reqs and not payload.get("history"):
@@ -171,6 +187,10 @@ def parse_engine_metrics(payload: Any) -> Dict[str, Any]:
     # of showing a blank tile for the DS4 schema.
     prompt_ms_s = float(last["prompt_ms"]) / 1000.0 if last.get("prompt_ms") else None
     prompt_total = last.get("prompt_total")
+    if prompt_total is None and last.get("prompt_tokens") is not None:
+        # GLM's per-request rows carry `prompt_tokens` + `reused` where strata
+        # carries `prompt_total` + `prompt_read` — same recompute truth.
+        prompt_total = last["prompt_tokens"]
     reused = last.get("reused")
     newly_read = None
     if last.get("prompt_read") is not None:
@@ -182,6 +202,10 @@ def parse_engine_metrics(payload: Any) -> Dict[str, Any]:
         prefill = newly_read / prompt_ms_s
     if not prefill and live.get("prefill_tok_s"):
         prefill = live.get("prefill_tok_s")
+    if not prefill and live.get("prefill_tok_s_mean"):
+        # GLM publishes no instantaneous prefill rate; its windowed mean is the
+        # only honest number until a finished request row exists.
+        prefill = live.get("prefill_tok_s_mean")
 
     # KV reuse: strata sends hit_rate; DS4 sends reused/prompt_total. Show the same
     # operator-facing percentage for both.

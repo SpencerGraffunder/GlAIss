@@ -290,31 +290,89 @@ async def t_no_model_rewrites():
         ck(b["model"] == FLASH, "no-model: rewritten to default-model file")
 
 
-async def t_ds_effort_guard():
-    # DeepSeek-V4.1's template raises on Qwen-only effort words (xhigh) and on
-    # "medium"; the waitroom rewrites them when the RESOLVED target is DS.
+async def t_effort_passthrough():
+    # Spec 2026-12-04: the door rewrites reasoning_effort for NO model — the
+    # harnesses pick the vocabulary, the engine's template enforces it. What
+    # the caller sent is what the engine receives, DeepSeek included.
     async with Harness(running=[FLASH]) as h:
         s, b = await h.post_json({"model": DS, "messages": [],
                                   "chat_template_kwargs": {"reasoning_effort": "xhigh"}})
-        ck(s == 200 and b["model"] == DS, "ds-guard: DS choice survives loaded Qwen")
-        ck(b["echo"]["chat_template_kwargs"]["reasoning_effort"] == "high",
-           "ds-guard: xhigh rewritten to high on DS target (ctk)")
-    async with Harness(running=[FLASH]) as h:
-        s, b = await h.post_json({"model": FLASH, "messages": [],
-                                  "chat_template_kwargs": {"reasoning_effort": "xhigh"}})
+        ck(s == 200 and b["model"] == DS, "passthrough: DS choice survives loaded Qwen")
         ck(b["echo"]["chat_template_kwargs"]["reasoning_effort"] == "xhigh",
-           "ds-guard: Qwen target keeps its xhigh untouched")
+           "passthrough: xhigh reaches the DS engine verbatim")
     async with Harness(running=[DS]) as h:
         s, b = await h.post_json({"model": DS_ALIAS, "messages": [],
                                   "reasoning_effort": "medium"})
-        ck(b["echo"]["reasoning_effort"] == "62",
-           "ds-guard: medium -> 62 (top-level word, alias-resolved target)")
-    ck(W.guard_ds_effort(b'{"reasoning_effort":"xhigh"}', "DeepSeek V4.1 Flash")
-       == b'{"reasoning_effort":"high"}', "ds-guard unit: word swapped")
-    ck(W.guard_ds_effort(b'{"reasoning_effort":"xhigh"}', "Qwen 3.8 Flash Next Q4")
-       == b'{"reasoning_effort":"xhigh"}', "ds-guard unit: non-DS target untouched")
-    ck(W.guard_ds_effort(b'{"reasoning_effort":"max"}', "strata-dsv41")
-       == b'{"reasoning_effort":"max"}', "ds-guard unit: DS-native words pass through")
+        ck(b["echo"]["reasoning_effort"] == "medium",
+           "passthrough: no medium->62 rewrite for alias-resolved DS either")
+    async with Harness(running=[FLASH]) as h:
+        s, b = await h.post_json({"model": FLASH, "messages": [],
+                                  "reasoning_effort": "minimal"})
+        ck(b["echo"]["reasoning_effort"] == "minimal",
+           "passthrough: Qwen ladder words untouched")
+    ck(not hasattr(W, "guard_ds_effort") and not hasattr(W, "DS_EFFORT_TARGETS"),
+       "passthrough: rewrite machinery fully removed from the door")
+
+
+async def t_no_door_side_cap():
+    # Spec 2026-12-04: the ENGINE limits and manages its queue — the door
+    # admits. DeepSeek used to be held to one in-flight request; now it
+    # admits like every other model.
+    arb = W.Arbiter()
+    got = [await arb.acquire(DS, 1.0) for _ in range(3)]
+    ck(arb.inflight == 3 and arb.active == DS,
+       "cap: door admits three DeepSeek requests at once")
+    for e in got:
+        arb.release(e)
+    ck(arb.inflight == 0,
+       "cap: releases return the arbiter to zero in-flight (hold keeps the name)")
+    got2 = [await arb.acquire(FLASH, 1.0) for _ in range(2)]
+    ck(arb.inflight == 2, "cap: Qwen still batches the same way")
+    for e in got2:
+        arb.release(e)
+
+
+async def t_gate_matches_any_spelling():
+    # Spec 2026-12-04: opt-out/schedule files hold ONE spelling while the
+    # arbiter presents another. The gate canonicalizes BOTH sides through the
+    # catalog, so an alias in the file still parks the canonical id; with the
+    # catalog down it keeps model_on_demand's fail-open rule.
+    import types
+
+    def _norm(s):  # faithful copy of model_state._normalize_model's scope
+        return " ".join(str(s).casefold().replace("-", " ").split())
+
+    fake_mctl = types.SimpleNamespace(
+        on_demand_blocked=lambda m, dis: any(_norm(m) == _norm(d) for d in dis),
+        schedule_allows=lambda m, w, now=None: not any(
+            _norm(k) == _norm(m) and not v.get("open", True) for k, v in w.items()),
+    )
+    st = types.SimpleNamespace(
+        resolve=lambda n: {"deepseek v4.1 flash": DS, "strata dsv41": DS,
+                           "qwen3.8 27b": Q27}.get(_norm(n), n))
+    saved_mctl, saved_dis, saved_win = W.mctl, W.on_demand_disabled, W.schedule_windows
+    try:
+        W.mctl = fake_mctl
+        W.schedule_windows = lambda now=None: {}
+        # "strata-dsv41" is the true alias: it does NOT normalize to the
+        # canonical id, which is exactly how the old gate failed open.
+        W.on_demand_disabled = lambda: ["strata-dsv41"]
+        gate = W.on_demand_gate(st)
+        ck(gate(DS) is False, "gate: alias in file parks the canonical id")
+        ck(gate(DS_ALIAS) is False, "gate: alias file parks alias requests too")
+        ck(gate(FLASH) is True, "gate: unrelated model still allowed")
+        W.on_demand_disabled = lambda: [DS]
+        ck(gate("strata-dsv41") is False, "gate: canonical file parks alias requests")
+        W.on_demand_disabled = lambda: []
+        W.schedule_windows = lambda now=None: {"strata-dsv41": {"open": False}}
+        ck(gate(DS) is False, "gate: alias-keyed window closes the canonical id")
+        ck(gate(Q27) is True, "gate: open sky for models without a window")
+        W.on_demand_disabled = lambda: ["strata-dsv41"]
+        W.schedule_windows = lambda now=None: {}
+        ck(W.on_demand_gate(None)(DS) is True,
+           "gate: catalog down -> alias mismatch fails OPEN (never strands)")
+    finally:
+        W.mctl, W.on_demand_disabled, W.schedule_windows = saved_mctl, saved_dis, saved_win
 
 
 async def t_stale_ride_rewrites():

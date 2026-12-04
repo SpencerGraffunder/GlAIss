@@ -259,11 +259,63 @@ def test_top_bar_counts_engine_state_not_door_admission():
 
 
 def test_ram_and_vram_tiles_show_used_over_total():
-    """Spec 2026-11-25: RAM and VRAM read like '120/128 GB' and '37/40 GB'."""
+    """Spec 2026-11-25: RAM and VRAM read like '120/128 GB' and '37/40 GB'.
+    Spec 2026-12-04: VRAM must pass MISSING data through as null so the tile
+    reads '—' — the old `||0` coercion dressed a dead collector up as 0 GB."""
     html, js = _html_and_js()
     assert "fracGB" in js and "const fracGB" in js
     assert "fracGB(s.ram_used_bytes, s.ram_total_bytes)" in js
-    assert "fracGB((s.vram_used_mib||0)*1048576, (s.vram_total_mib||0)*1048576)" in js
+    assert "||0)*1048576" not in js, "no null-coercion left on the VRAM tile"
+    assert "s.vram_used_mib==null?null:s.vram_used_mib*1048576" in js
+    assert "s.vram_total_mib==null?null:s.vram_total_mib*1048576" in js
+
+
+def test_attribute_values_survive_apostrophes():
+    """A model name with an apostrophe must not split a generated onclick/
+    onchange attribute open (latent XSS-ish breakage; Spec's UI bug 1)."""
+    html, js = _html_and_js()
+    assert "const jsAttr = v => esc(JSON.stringify(String(v)));" in js, \
+        "jsAttr = JSON-encode then HTML-escape is the single quoting helper"
+    assert not re.search(r"on(?:click|change)='[^']*\$\{JSON\.stringify", js), \
+        "no attribute may be built with raw JSON.stringify anymore"
+    for call in ("loadModel(", "unloadModel(", "editWindow(",
+                 "resetModelStats(", "setOnDemand("):
+        assert re.search(re.escape(call) + r"\$\{jsAttr\(x\.name\)\}", js), \
+            f"{call}) must be quoted through jsAttr"
+
+
+def test_log_dropdown_learns_services_added_after_load():
+    """The unit dropdown rebuilds when the service SET changes — the old
+    once-guard never learned a unit started after the page load."""
+    html, js = _html_and_js()
+    assert "sel.options.length===1" not in js, "the once-guard is gone"
+    assert "state.logUnitSig" in js, "set signature drives the rebuild"
+    assert 'sel.value = (keep===\'\' || names.includes(keep)) ? keep : \'\';' in js, \
+        "a rebuild must keep a selection that still exists"
+
+
+def test_charts_break_the_line_on_missing_samples():
+    """A null history sample is a MISSING reading, not a value. drawChart
+    must start a new subpath after it (moveTo), never bridge with lineTo —
+    the bridge rendered every missed poll as an instant spike."""
+    html, js = _html_and_js()
+    assert "i?g.lineTo(px,py):g.moveTo(px,py)" not in js, \
+        "the index-based move/line choice bridged null gaps"
+    assert "if(v==null){first=true;return;}" in js, \
+        "a null sample must flag the next drawn point as a subpath start"
+    assert "if(first){g.moveTo(px,py);first=false;} else g.lineTo(px,py)" in js
+
+
+def test_queue_strip_cannot_be_squeezed_by_tab_content():
+    """Spec 2026-12-04 ('the queue shows weirdly depending on the tab'): the
+    strip is a flex item of the column body and the #ops min-height floor
+    makes tall tab content squeeze the STRIP — so the strip rule must pin its
+    size on both axes: fixed height AND flex:none (no shrink, no grow)."""
+    html, js = _html_and_js()
+    m = re.search(r"#queue-strip\{([^}]*)\}", html)
+    assert m, "the #queue-strip base rule must exist"
+    assert "height:88px" in m.group(1), "fixed height (2026-12-01 rule)"
+    assert "flex:none" in m.group(1), "flex:none — the strip never shrinks (2026-12-04)"
 
 
 def test_honest_state_words_no_parked_and_loaded_together():

@@ -85,6 +85,48 @@ SYNTH_JS = """
 })();
 """
 
+# 2026-12-04 UI-bug contracts, executed against the REAL page functions.
+CONTRACT_JS = """
+(() => {
+  const R = {};
+  try {
+    // (1) Apostrophe/quote round trip through the real attribute generator.
+    const name = "Bob's \\"test\\" & Model";
+    const div = document.createElement('div');
+    div.innerHTML = modelActions({ name, unlisted: false });
+    const attr = div.querySelector('button').getAttribute('onclick');
+    let captured = null;
+    new Function('loadModel', 'return ' + attr)(v => { captured = v; });
+    R.apos_ok = captured === name;
+    R.apos = { attr: attr, captured: captured };
+    // (2) drawChart must BREAK the line at missing samples, not bridge.
+    const hist = state.history;
+    state.history = { samples: [{v:10},{v:20},{v:null},{v:null},{v:15},{v:25}] };
+    const seq = [];
+    const proto = CanvasRenderingContext2D.prototype;
+    const oM = proto.moveTo, oL = proto.lineTo;
+    proto.moveTo = function(){ seq.push('M'); return oM.apply(this, arguments); };
+    proto.lineTo = function(){ seq.push('L'); return oL.apply(this, arguments); };
+    try { drawChart('power-chart', 'v', '#fff'); }
+    finally { proto.moveTo = oM; proto.lineTo = oL; state.history = hist; }
+    const series = seq.slice(-4).join('');
+    R.gap_ok = series === 'MLML';      // old code drew 'MLLL' (bridged spike)
+    R.series_ops = series;
+    // (3) log-unit dropdown learns services added after load, keeps selection.
+    const sel = document.getElementById('log-unit');
+    renderServices([{ display: 'aaa.service' }]);
+    const hasA = [...sel.options].some(o => o.value === 'aaa.service');
+    sel.value = 'aaa.service';
+    renderServices([{ display: 'aaa.service' }, { display: 'bbb.service' }]);
+    const hasB = [...sel.options].some(o => o.value === 'bbb.service');
+    R.drop_ok = hasA && hasB && sel.value === 'aaa.service';
+    R.drop = { hasA: hasA, hasB: hasB, keep: sel.value };
+    state.logUnitSig = null;           // next real poll rebuilds from real rows
+  } catch (e) { R.error = String(e); }
+  document.documentElement.dataset.ptContract = JSON.stringify(R);
+})();
+"""
+
 MOBILE_JS = """
 () => { const d = document.documentElement; const r = {};
   r.page_scroll = d.scrollHeight > innerHeight + 2 || d.scrollWidth > innerWidth + 2;
@@ -140,10 +182,17 @@ def run(url: str, out: Path) -> int:
               all(t["w"] == (258 if t["id"] == "stat-loaded" else 92) for t in base["tiles"]),
               str([(t["id"], t["w"]) for t in base["tiles"]]))
 
-        # PHASE 2 — every tab opens; the four charts must have real painted pixels.
+        # PHASE 2 — every tab opens; the four charts must have real painted
+        # pixels; and the queue strip must stay 88px on EVERY tab (2026-12-04:
+        # as a shrinkable flex item it used to collapse per tab content).
+        strip_h = {}
         for tab in TABS:
             page.click(f'#ops-tabs [data-tab="{tab}"]')
             time.sleep(0.7)
+            strip_h[tab] = round(page.evaluate(
+                "() => document.getElementById('queue-strip').getBoundingClientRect().height"))
+        check("queue strip stays 88px on every tab", all(h == 88 for h in strip_h.values()),
+              str(strip_h))
         page.add_script_tag(content=BASE_JS)
         after_tabs = read_bridge(page, "ptBase")
         page.screenshot(path=str(out / "03-desktop-tabs.png"))
@@ -198,6 +247,20 @@ def run(url: str, out: Path) -> int:
                              ".some(b => b.textContent.includes('Playtest Model'))")
         check("real poll restores server state", gone)
 
+        # PHASE 4b — 2026-12-04 UI contracts: apostrophe-safe attributes,
+        # line breaks on missing samples, dropdown that learns new services.
+        page.add_script_tag(content=CONTRACT_JS)
+        contract = read_bridge(page, "ptContract")
+        if contract.get("error"):
+            check("ui-contract hook", False, contract["error"])
+        else:
+            check("model names with apostrophes survive onclick",
+                  contract.get("apos_ok"), str(contract.get("apos")))
+            check("charts break the line on missing samples",
+                  contract.get("gap_ok"), "series ops: " + str(contract.get("series_ops")))
+            check("log dropdown learns new services and keeps selection",
+                  contract.get("drop_ok"), str(contract.get("drop")))
+
         ctx.close()
 
         # PHASE 5 — the phone: the page never scrolls and clips no control.
@@ -206,11 +269,16 @@ def run(url: str, out: Path) -> int:
         p2.on("pageerror", lambda e: errors.append("mobile: " + str(e)))
         p2.goto(url, wait_until="load", timeout=30000)
         time.sleep(5)
+        mob_strip = {}
         for tab in TABS:
             p2.click(f'#ops-tabs [data-tab="{tab}"]')
             time.sleep(0.6)
+            mob_strip[tab] = round(p2.evaluate(
+                "() => document.getElementById('queue-strip').getBoundingClientRect().height"))
         mob = p2.evaluate(MOBILE_JS)
         p2.screenshot(path=str(out / "05-phone.png"), full_page=False)
+        check("mobile: queue strip stays 88px on every tab",
+              all(h == 88 for h in mob_strip.values()), str(mob_strip))
         check("mobile: page never scrolls", not mob["page_scroll"], str(mob))
         check("mobile: no clipped controls", not mob["clipped"], str(mob["clipped"])[:200])
         check("mobile: queue strip scrolls sideways only",

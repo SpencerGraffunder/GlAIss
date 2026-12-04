@@ -39,8 +39,14 @@
   /* Queue strip: one row, always swipeable left/right, never a vertical list.
      Height is FIXED (not min-height): the row is 88px with cards or without
      them, so cards appearing never push the pane below down
-     (Spec 2026-12-01: nothing shifts other elements). */
-  #queue-strip{border-bottom:1px solid var(--border);background:var(--panel2);padding:8px 14px;display:flex;align-items:center;gap:12px;overflow-x:auto;overflow-y:hidden;height:88px}
+     (Spec 2026-12-01: nothing shifts other elements).
+     flex:none is what makes that promise true: as a plain flex item of the
+     flex-column body it would SHRINK when the active tab's content pushes the
+     page past the viewport (the #ops min-height floor takes the slack first,
+     the strip takes the rest) — every tab then clipped the cards to a
+     different sliver (Spec's "queue shows weirdly depending on the tab",
+     found 2026-12-04 by tab-wise pixel diffs with the card state frozen). */
+  #queue-strip{border-bottom:1px solid var(--border);background:var(--panel2);padding:8px 14px;display:flex;align-items:center;gap:12px;overflow-x:auto;overflow-y:hidden;height:88px;flex:none}
   .qs-title{color:var(--dim);font:10px var(--mono);text-transform:uppercase;letter-spacing:1px;flex:0 0 auto;cursor:help}
   .qboxes{display:flex;gap:9px;flex-wrap:nowrap;min-width:0}
   /* Cards are a fixed box in every state (queued/running/behind/done): same
@@ -189,6 +195,11 @@
 <script>
 const $ = x => document.getElementById(String(x).replace(/^#/, ''));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// JSON-encode, then HTML-escape, for embedding values in single-quoted
+// onclick/onchange attributes: JSON.stringify alone leaves an apostrophe in
+// the value raw, which would split the attribute open. (& first? no — esc
+// escapes & itself, and it runs on stringify's output, so no double-encode.)
+const jsAttr = v => esc(JSON.stringify(String(v)));
 const fmt = (x,suf='') => x==null ? '—' : (Number.isFinite(+x) ? Math.round(+x) : x)+suf;
 const bytes = x => { if(x==null) return '—'; const u=['B','KiB','MiB','GiB','TiB']; let n=+x,i=0; while(n>=1024&&i<u.length-1){n/=1024;i++} return Math.round(n)+' '+u[i]; };
 // "120/128 GB" style — Spec asked for usage as used/total on the RAM and VRAM tiles.
@@ -489,7 +500,10 @@ function renderMonitor(d) {
   $('stat-power').textContent = s.system_power_ac_w == null ? '—' : fmt(s.system_power_ac_w, ' W ~');
   $('stat-power').title = `${s.system_power_ac_label||''}\nSensors read ${fmt(s.system_power_w, ' W')} (CPU package + GPU board).`;
   $('stat-ram').textContent=fracGB(s.ram_used_bytes, s.ram_total_bytes);
-  $('stat-vram').textContent=fracGB((s.vram_used_mib||0)*1048576, (s.vram_total_mib||0)*1048576);
+  // VRAM passes nulls through like RAM: a missing collector must read "—",
+  // never a confident 0/0 GB (Spec's UI audit 2026-12-04).
+  $('stat-vram').textContent=fracGB(s.vram_used_mib==null?null:s.vram_used_mib*1048576,
+                                    s.vram_total_mib==null?null:s.vram_total_mib*1048576);
   renderQueue(m);
   renderGpuCards(d); renderTraffic(d); renderComfy(d); renderStt(d);
   // Jobs first: a running load/unload job must be in state.jobs before the
@@ -513,8 +527,8 @@ function renderCurrent(d) {
 }
 
 function modelActions(x){ const dis=x.unlisted?'disabled':'';
- return `<div class="btns"><button class="mini" ${dis} onclick='loadModel(${JSON.stringify(x.name)})'>Load</button>
-  <button class="mini" onclick='unloadModel(${JSON.stringify(x.name)})'>Unload</button></div>`;
+ return `<div class="btns"><button class="mini" ${dis} onclick='loadModel(${jsAttr(x.name)})'>Load</button>
+  <button class="mini" onclick='unloadModel(${jsAttr(x.name)})'>Unload</button></div>`;
 }
 
 // A row's single honest status word. Only ONE of these can show at a time, so
@@ -571,7 +585,7 @@ function modelWindowCell(x) {
   const w = x.schedule;
   const txt = w ? `${esc(w.start)}–${esc(w.end)}` : 'always';
   const closed = w && !windowNow(w) ? ' <span class="small">(closed)</span>' : '';
-  return `<span class="small">${txt}</span>${closed} <button class="mini" onclick='editWindow(${JSON.stringify(x.name)}, this)'>set</button>`;
+  return `<span class="small">${txt}</span>${closed} <button class="mini" onclick='editWindow(${jsAttr(x.name)}, this)'>set</button>`;
 }
 
 window.editWindow = async (name, btn) => {
@@ -614,8 +628,8 @@ function renderModels(d){
     return `<tr><td><b>${esc(x.name)}</b>${x.unlisted?' <span class="small">unlisted</span>':''}<div class="small">${(x.aliases||[]).slice(0,3).map(esc).join(' · ')}</div></td>`
      +`<td>${esc(x.unit||'?')}<div class="small">:${x.port||'?'} · ${x.text===false?'media':'text'}</div></td>`
      +`<td>${modelRowStatus(x,d)}<div class="small">${esc(x.current_version||'')}</div></td>`
-     +`<td><span id="spd-${i}" title="${esc(sp.title)}">${sp.html}</span> <button class="mini" title="Forget this model's measured speed history" onclick='resetModelStats(${JSON.stringify(x.name)})'>reset</button></td>`
-     +`<td class="oncol"><input type="checkbox" ${on?'checked':''} aria-label="Load ${esc(x.name)} on demand" onchange='setOnDemand(${JSON.stringify(x.name)},this.checked)'></td>`
+     +`<td><span id="spd-${i}" title="${esc(sp.title)}">${sp.html}</span> <button class="mini" title="Forget this model's measured speed history" onclick='resetModelStats(${jsAttr(x.name)})'>reset</button></td>`
+     +`<td class="oncol"><input type="checkbox" ${on?'checked':''} aria-label="Load ${esc(x.name)} on demand" onchange='setOnDemand(${jsAttr(x.name)},this.checked)'></td>`
      +`<td>${modelWindowCell(x)}</td>`
      +`<td>${modelActions(x)}</td></tr>`;
   }).join('')||'<tr><td colspan=7>No registry models found.</td></tr>';
@@ -624,7 +638,18 @@ function renderModels(d){
 function updateSpeedCells(rows){ rows.forEach((x,i)=>{ const el=document.getElementById('spd-'+i); if(!el)return; const t=modelSpeedText(x); if(el.innerHTML!==t.html) el.innerHTML=t.html; if(el.title!==t.title) el.title=t.title; }); }
 
 function renderServices(rows){ $('service-count').textContent=rows.length; $('services-body').innerHTML=rows.map(r=>{ const logs=r.logs||{}, err=logs.error||0, warn=logs.warn||0; return `<tr><td><b>${esc(r.display)}</b><div class="small">${esc(r.display_label||r.unit||'synthetic process')}</div></td><td>${badge(r.state, ['active','process-active'].includes(r.state)?'loaded':(r.state==='inactive'?'':'error'))}<div class="small">${esc(r.sub_state||'')} · ${r.restarts??0} restarts</div></td><td class="num">${r.main_pid||'—'}</td><td class="num">${fmt(r.cpu_percent,'%')}</td><td class="num">${fmt(r.rss_mib,' MiB')}</td><td class="num">${fmt(r.vram_mib,' MiB')}</td><td class="num ${err?'v-err':warn?'v-warn':''}">${err}/${warn}</td><td class="small" title="${esc((logs.last||{}).text||'')}">${esc(((logs.last||{}).text||'—').slice(0,100))}</td></tr>`}).join('');
-  const sel=$('log-unit'); if(!sel.options.length||sel.options.length===1){ rows.forEach(r=>{const o=document.createElement('option');o.value=r.display;o.textContent=r.display;sel.appendChild(o)}); ['model-waitroom','llama-server'].forEach(u=>{if(!rows.some(r=>r.display===u)){const o=document.createElement('option');o.value=u;o.textContent=u;sel.appendChild(o)}}); }
+  // Rebuild whenever the service SET changes (signature compare, not a
+  // once-guard): a unit started after page load must appear without a
+  // reload, and a rebuild keeps a selection that still exists (2026-12-04).
+  const sel=$('log-unit'); const names=rows.map(r=>r.display);
+  ['model-waitroom','llama-server'].forEach(u=>{if(!names.includes(u))names.push(u)});
+  const sig=names.join('|');
+  if (sig!==state.logUnitSig) {
+    state.logUnitSig=sig; const keep=sel.value;
+    sel.innerHTML='<option value="">all services</option>';
+    names.forEach(u=>{const o=document.createElement('option');o.value=u;o.textContent=u;sel.appendChild(o)});
+    sel.value = (keep==='' || names.includes(keep)) ? keep : '';
+  }
 }
 
 function renderJobs(jobs){
@@ -675,7 +700,10 @@ async function pollLogs(){
     if ($('log-follow').checked && atBottom) box.scrollTop = box.scrollHeight;
   }catch(e){$('log-status').textContent='logs unavailable';}
 }
-function drawChart(id,key,color,scaleTotal){ const c=$(id), dpr=devicePixelRatio||1; c.width=c.clientWidth*dpr;c.height=c.clientHeight*dpr; const g=c.getContext('2d'); g.scale(dpr,dpr); const w=c.clientWidth,h=c.clientHeight; g.clearRect(0,0,w,h); const xs=(state.history.samples||[]); if(!xs.length)return; const vals=xs.map(x=>x[key]).filter(v=>v!=null); if(vals.length<2)return; const max=scaleTotal||Math.max(...vals,1), min=0; g.strokeStyle='#272e38';g.lineWidth=1; for(let i=0;i<=3;i++){let y=h-(i/3)*h;g.beginPath();g.moveTo(34,y);g.lineTo(w-4,y);g.stroke();g.fillStyle='#667281';g.fillText(Math.round(max*i/3),0,y-3)} g.beginPath(); xs.forEach((x,i)=>{const v=x[key]; if(v==null)return; const px=34+(i/(xs.length-1))*(w-38), py=h-((v-min)/(max-min||1))*(h-10); i?g.lineTo(px,py):g.moveTo(px,py)}); g.strokeStyle=color;g.lineWidth=2;g.stroke(); }
+function drawChart(id,key,color,scaleTotal){ const c=$(id), dpr=devicePixelRatio||1; c.width=c.clientWidth*dpr;c.height=c.clientHeight*dpr; const g=c.getContext('2d'); g.scale(dpr,dpr); const w=c.clientWidth,h=c.clientHeight; g.clearRect(0,0,w,h); const xs=(state.history.samples||[]); if(!xs.length)return; const vals=xs.map(x=>x[key]).filter(v=>v!=null); if(vals.length<2)return; const max=scaleTotal||Math.max(...vals,1), min=0; g.strokeStyle='#272e38';g.lineWidth=1; for(let i=0;i<=3;i++){let y=h-(i/3)*h;g.beginPath();g.moveTo(34,y);g.lineTo(w-4,y);g.stroke();g.fillStyle='#667281';g.fillText(Math.round(max*i/3),0,y-3)} g.beginPath(); // A null sample is a MISSING reading, not a value: break the
+// line there instead of bridging it with a straight segment, which drew an
+// instant spike/dip across every missed poll (Spec's UI bug 4, 2026-12-04).
+let first=true; xs.forEach((x,i)=>{const v=x[key]; if(v==null){first=true;return;} const px=34+(i/(xs.length-1))*(w-38), py=h-((v-min)/(max-min||1))*(h-10); if(first){g.moveTo(px,py);first=false;} else g.lineTo(px,py)}); g.strokeStyle=color;g.lineWidth=2;g.stroke(); }
 function renderGpuCards(d){
   const el=$('gpu-cards'), s=d.system||{}, cards=s.gpu_cards||[];
   const pcie=(s.pcie_rx_mb!=null||s.pcie_tx_mb!=null)
