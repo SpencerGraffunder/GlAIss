@@ -46,20 +46,22 @@ PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 
 SERVICE_ROWS: List[Tuple[str, str, Optional[str]]] = [
     ("strata31", "strata31", "Strata 3.1 · Qwen Flash Next Q4"),
-    ("llama-qwen", "llama-qwen", "llama.cpp Qwen 27B"),
+    ("llama-q4", "llama-q4", "llama.cpp Qwen4 35B A3B"),
     ("comfy-ui", "comfyui", "ComfyUI media engine"),
     ("llama-swap", "llama-swap", "llama-swap gatekeeper"),
     ("whisper-server", "whisper-server", "Whisper.cpp GPU STT"),
     ("whisper-shim", "whisper-shim", "OpenAI STT shim"),
     ("model-waitroom", "model-waitroom", "llpc model waitroom"),
     ("xolotl-dsv41.service", "xolotl-dsv41", "Xolotl DeepSeek V4.1"),
+    ("maya-glm53", "maya-glm53", "Project Maya GLM-5.3 Flash Maya-M"),
     ("llama-server", None, "llama-server process under llama-qwen"),
 ]
 
 MODEL_PORTS = {
     "strata31": 8085,
-    "llama-qwen": 8086,
+    "llama-q4": 8086,
     "xolotl-dsv41": 8087,
+    "maya-glm53": 8089,
     "comfyui": 8188,
 }
 
@@ -824,7 +826,7 @@ async def service_row(
 ) -> Dict[str, Any]:
     now = time.time()
     if canonical is None:
-        pids = find_process_pids_by_comm("llama-server", parent_unit="llama-qwen")
+        pids = find_process_pids_by_comm("llama-server", parent_unit="llama-q4")
         summary = proc_summary(pids)
         vram = sum(a.get("used_memory_mib", 0) for a in nvidia_apps if a.get("pid") in pids)
         return {

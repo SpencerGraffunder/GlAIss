@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 DEFAULT_UNITS = [
     "strata31",
-    "llama-qwen",
+    "llama-q4",
     "comfyui",
     "llama-swap",
     "whisper-server",
