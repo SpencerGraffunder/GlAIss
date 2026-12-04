@@ -428,8 +428,15 @@ def parse_slots_metrics(payload: Any, prev: Dict[Any, tuple], now: float,
     nt = (slot.get("next_token") or [{}])[0]
     decoded = int(nt.get("n_decoded") or 0)
     cached = int(slot.get("n_prompt_tokens_cache") or 0)
-    phase = "reading" if processed < total or decoded == 0 else "generating"
-    if processed >= total and decoded == 0:
+    # Phase truth: generating as soon as a token exists. n_prompt_processed
+    # counts ONLY recomputed tokens, so on a KV-cached prompt it never reaches
+    # n_prompt_tokens — a `processed < total` reading test would pin the phase
+    # to "reading" through the whole generation (q4's first live task: 189261
+    # of 189922 cached, decode time misattributed to reading). The
+    # processed>=total edge still covers uncached prompts whose first token is
+    # not out yet.
+    phase = "generating" if decoded > 0 else "reading"
+    if processed >= total and total > 0 and decoded == 0:
         phase = "generating"  # prompt fully read, first token not out yet
 
     decode = prefill = None

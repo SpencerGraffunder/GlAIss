@@ -207,6 +207,30 @@ def test_llama_slots_totals_fold_into_lifetime_averages(tmp_path):
     assert row["requests"] == 1
 
 
+def test_llama_slots_cached_prompt_phase_and_decode_time():
+    """A KV-cached prompt never lets n_prompt_tokens_processed reach the total
+    (only recomputed tokens count), so the phase must flip on decoded>0 —
+    otherwise generation time is misattributed to reading (q4's first live
+    task: 189261/189922 cached, decode_ms stayed 0)."""
+    out1, prev, cum = C.parse_slots_metrics(
+        _q4_slot(661, 189922, 0, cached=189261), {}, 100.0)
+    assert out1["phase"] == "reading"
+    out2, prev, cum = C.parse_slots_metrics(
+        _q4_slot(661, 189922, 300, cached=189261), prev, 103.0, cum)
+    assert out2["phase"] == "generating", \
+        "decoded>0 flips the phase even though processed < total (KV cache)"
+    assert out2["decode_tps"] == 100, "300 tokens / 3.0 s"
+    out3, prev, cum = C.parse_slots_metrics(
+        _q4_slot(661, 189922, 600, cached=189261), prev, 106.0, cum)
+    assert out3["decode_tps"] == 100
+    idle = [{"id": 0, "is_processing": False}]
+    out4, _prev, cum = C.parse_slots_metrics(idle, prev, 108.0, cum)
+    t = out4["totals"]
+    assert t["decode_ms"] == 6000.0, "3.0 + 3.0 s attributed to generating"
+    assert t["output_tokens"] == 600
+    assert t["prompt_tokens"] == 189922 and t["reused"] == 189261
+
+
 def test_llama_slots_totals_monotonic_across_task_switch():
     """A new task finalizes the old one inside the poll; every counter stays
     non-decreasing (fold_engine_totals rejects a run that goes backwards)."""
