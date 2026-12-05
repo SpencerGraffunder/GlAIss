@@ -140,6 +140,11 @@ async def index():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/favicon.ico")
+async def favicon():
+    return FileResponse(STATIC_DIR / "favicon.ico", media_type="image/x-icon")
+
+
 @app.websocket("/ws")
 async def console_ws(ws: WebSocket):
     """Live console channel: the client only listens; the monitor pushes."""

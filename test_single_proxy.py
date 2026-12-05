@@ -35,7 +35,7 @@ def console_routes():
 # page (or the door) uses; deleting dead code should shrink this set, never let it
 # drift from README.md.
 EXPECTED_ROUTES = {
-    "/", "/ws",
+    "/", "/ws", "/favicon.ico",
     "/api/health", "/api/state", "/api/history", "/api/logs",
     "/internal/waitroom/events",
     "/api/control/load", "/api/control/unload", "/api/control/lock",

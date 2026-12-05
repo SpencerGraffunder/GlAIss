@@ -424,3 +424,15 @@ def test_load_button_carries_the_last_observed_load_time():
     assert '${loadTimeText(x)}<button class="mini"' in html, \
         "the chip sits immediately left of the Load button in modelActions"
     assert "last load " in html
+
+
+def test_load_unload_fire_without_confirmation_dialogs():
+    """Spec 2026-12-05: Load/Unload clicks act immediately — no pre-action confirm()
+    dialogs. The surviving confirm is the FAILURE-path emergency force-retry prompt,
+    which asks about an exceptional escalation, not about the action itself."""
+    html, js = _html_and_js()
+    assert "if(!confirm(`Load" not in js and "if(!confirm(`Unload" not in js, \
+        "load/unload must not gate on a confirmation popup"
+    assert "window.loadModel=async name=>{ try{" in js
+    assert "Retry as a force/break-lock emergency action" in js, \
+        "the emergency force-retry prompt (error path only) stays"

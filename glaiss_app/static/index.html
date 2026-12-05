@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <title>GlAIss</title>
+<link rel="icon" href="/favicon.ico">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
   :root {
@@ -683,8 +684,8 @@ function syncJobBadge(){
 async function post(path,body){ const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})}); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d?.error?.message||d?.detail||r.statusText); renderJobs(d.job?[d.job]:state.jobs); setTimeout(poll,300); return d; }
 // Every model move goes through swap-to.sh on the server (/api/control/*), which
 // is the same path the CLI uses; the console never starts or stops a unit itself.
-window.loadModel=async name=>{ if(!confirm(`Load ${name}? This may swap the currently loaded model.`))return; try{await post('/api/control/load',{model:name})}catch(e){alert(e.message)} };
-window.unloadModel=async name=>{ if(!confirm(`Unload ${name}? This stops the serving unit unless a backstop re-adopts it.`))return; try{await post('/api/control/unload',{model:name})}catch(e){ if(!confirm(e.message+' Retry as a force/break-lock emergency action?'))return; try{await post('/api/control/unload',{model:name,force:true,break_lock:true})}catch(e2){alert(e2.message)} } };
+window.loadModel=async name=>{ try{await post('/api/control/load',{model:name})}catch(e){alert(e.message)} };
+window.unloadModel=async name=>{ try{await post('/api/control/unload',{model:name})}catch(e){ if(!confirm(e.message+' Retry as a force/break-lock emergency action?'))return; try{await post('/api/control/unload',{model:name,force:true,break_lock:true})}catch(e2){alert(e2.message)} } };
 // On-demand is a routing switch in the door, not a load/unload action: it never
 // touches a running unit, it decides whether a request may cause a load.
 window.setOnDemand=async (name,enabled)=>{

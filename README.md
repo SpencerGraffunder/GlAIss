@@ -265,6 +265,7 @@ access to `http://<llpc-address>:8899/` still works for local debugging.
 The console's entire HTTP surface — anything else is a 404:
 
 - `GET /` — console page
+- `GET /favicon.ico` — browser tab icon (generated liquid-glass bubble; multi-size .ico)
 - `GET /ws` — websocket: `monitor`, `control_job`, `waitroom_event` pushes
 - `GET /api/health`
 - `GET /api/state` — the whole snapshot (model, models, system, services, engine, control, config, comfy, stt, door_traffic)
