@@ -246,6 +246,37 @@ def control_manual_payload():
     return mctl.read_manual()
 
 
+# ------------------------------------------------- held-request visibility
+# Requests the arbiter never sees still WAIT somewhere: a hysteresis park, a
+# Comfy-claim / empty-box hold, a fail-open backend wait. They were invisible
+# to /state before (Spec 2026-12-05: "if a request is in the queue, even for
+# another model, we still show it") — this registry makes them visible without
+# touching the arbiter's FIFO. One event loop, so a plain list is safe; every
+# add is paired with a drop in a finally.
+_HELD: list = []
+
+
+def _held_add(model, phase, ptok=None) -> dict:
+    entry = {"model": model, "phase": phase, "ptok": ptok, "at": time.monotonic()}
+    _HELD.append(entry)
+    return entry
+
+
+def _held_drop(entry) -> None:
+    try:
+        _HELD.remove(entry)
+    except ValueError:
+        pass
+
+
+def held_snapshot() -> list:
+    now = time.monotonic()
+    return [{"model": e.get("model"), "phase": e.get("phase"),
+             "prompt_tokens_est": e.get("ptok"),
+             "waited_s": round(now - float(e.get("at") or now), 1)}
+            for e in list(_HELD)]
+
+
 # --------------------------------------------------- on-demand opt-out gate
 # The console (or `model-control.py on-demand`) writes ~/.llama-swap/
 # model-ondemand.json; the arbiter reads it through this 1-second cache, so a
@@ -1327,7 +1358,7 @@ async def handle(req: web.Request) -> web.StreamResponse:
             await st.refresh()
         except Exception:
             pass
-        body = {"loaded": st.loaded_text}
+        body = {"loaded": st.loaded_text, "held_requests": held_snapshot()}
         if arb is not None:
             body.update(arb.snapshot())
         return web.json_response(body)
@@ -1354,6 +1385,7 @@ async def handle(req: web.Request) -> web.StreamResponse:
             "manual_control": control_manual_payload(),
             "on_demand_disabled": on_demand_disabled(),
             "schedule_windows": schedule_windows(),
+            "held_requests": held_snapshot(),
             "model_control_module": mctl is not None,
         }
         if arb is not None:
@@ -1393,26 +1425,35 @@ async def handle(req: web.Request) -> web.StreamResponse:
         # Hysteresis: park the caller until the hold on the loaded model
         # expires, re-deciding each wake-up (the machine may also have moved
         # meanwhile, and a client cancel simply ends the park — and must NOT
-        # swap the box after the caller left, Spec 2026-11-18).
-        while route == "hold":
-            rem = st.hold_remaining()
-            log.info("swap held by hysteresis (%s, %.0fs left)",
-                     extract_model(body), rem)
-            await asyncio.sleep(min(rem, PARK_WAKE_S) + 0.1)
-            if req.transport is None:
-                log.info("parked request abandoned by client (%s); no swap performed",
-                         extract_model(body))
-                emit_glaiss_event("request_cancel", model=extract_model(body), phase="hysteresis_park")
-                return web.Response(status=499)
-            try:
-                up = await backend_up(session)
-                route, fwd_body = await decide(st, body, backend_up_now=up, force=True)
-            except Exception as e:
-                log.warning("re-decision after hold failed (%s); legacy proxy", e)
-                route, fwd_body = "legacy", body
+        # swap the box after the caller left, Spec 2026-11-18). The park is
+        # published in /state's held_requests so the console can show it.
+        hentry = _held_add(extract_model(body), "hold", prompt_size(body)[1])
+        try:
+            while route == "hold":
+                rem = st.hold_remaining()
+                log.info("swap held by hysteresis (%s, %.0fs left)",
+                         extract_model(body), rem)
+                await asyncio.sleep(min(rem, PARK_WAKE_S) + 0.1)
+                if req.transport is None:
+                    log.info("parked request abandoned by client (%s); no swap performed",
+                             extract_model(body))
+                    emit_glaiss_event("request_cancel", model=extract_model(body), phase="hysteresis_park")
+                    return web.Response(status=499)
+                try:
+                    up = await backend_up(session)
+                    route, fwd_body = await decide(st, body, backend_up_now=up, force=True)
+                except Exception as e:
+                    log.warning("re-decision after hold failed (%s); legacy proxy", e)
+                    route, fwd_body = "legacy", body
+        finally:
+            _held_drop(hentry)
 
     if route == "wait":
-        ok = await wait_for_backend(session, req)
+        hentry = _held_add(extract_model(body), "wait", prompt_size(body)[1])
+        try:
+            ok = await wait_for_backend(session, req)
+        finally:
+            _held_drop(hentry)
         if ok is None:
             emit_glaiss_event("request_cancel", model=extract_model(body), phase="parked_wait")
             return web.Response(status=499)        # client left while parked
@@ -1529,6 +1570,20 @@ async def handle(req: web.Request) -> web.StreamResponse:
                 if armed["at"] is not None:
                     log.info("client cancelled before first byte: '%s' load "
                              "cancelling, hysteresis overridden", target)
+                    # The cancelled request's own intent named this model;
+                    # the cancel overrides that choice, so the intent goes
+                    # too — otherwise the idle backstops would "restore" the
+                    # box to a model whose caller left. A NEWER intent (a
+                    # re-pick that lands during the cancel) is left alone
+                    # and stands the unload down inside _cancel_load.
+                    # (tcanon: the handler's canonical target, bound above.)
+                    try:
+                        it = read_intent()
+                        if it and (st.resolve(it.get("model"))
+                                   or it.get("model")) == tcanon:
+                            clear_intent()
+                    except Exception:
+                        pass
                     emit_glaiss_event("request_cancel", model=target,
                                       phase="before_first_byte")
                     await _cancel_load(session, st, arb, target,
@@ -1610,6 +1665,39 @@ async def _cancel_load(session: ClientSession, st: SwapState, arb, target,
             log.info("cancel-load: '%s' was demanded again mid-cancel; standing down",
                      target)
             return
+        # Queued waiters count too: a re-pick that has not acquired the slot
+        # yet (or a second harness asking for the same model) must not be
+        # shot down from under — each unload POST would kill the very load
+        # it is waiting on. Parked (on-demand/schedule-blocked) waiters
+        # cannot load the model and do not stand the cancel down.
+        if arb is not None:
+            try:
+                waiting = (arb.snapshot() or {}).get("waiting") or []
+            except Exception:
+                waiting = []
+            if any((st.resolve(w.get("model")) or w.get("model")) == tcanon
+                   and not w.get("blocked") for w in waiting):
+                log.info("cancel-load: '%s' has a queued waiter; standing down",
+                         target)
+                return
+        # A fresh intent naming the target is an explicit re-pick (console
+        # Load button / harness re-request) that arrived AFTER the cancel —
+        # it owns the slot now; the cancelled request's own intent was
+        # cleared in _finish_cancel, and a >1s margin keeps any clock skew
+        # from standing down a genuine cancel.
+        try:
+            with open(INTENT_FILE) as f:
+                it = json.load(f)
+            im = it.get("model")
+            if isinstance(im, str) and im and \
+                    (st.resolve(im) or im) == tcanon and \
+                    float(it.get("at") or 0) > cancel_at + 1.0:
+                log.info("cancel-load: fresh intent for '%s' (%.0fs newer "
+                         "than the cancel); standing down", target,
+                         float(it.get("at") or 0) - cancel_at)
+                return
+        except Exception:
+            pass
         if st.last_swap > cancel_at and st.loaded_text and st.loaded_text != tcanon:
             log.info("cancel-load: box moved to '%s'; standing down ('%s' "
                      "needs no cancel)", st.loaded_text, target)

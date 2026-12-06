@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from glaiss_app import collectors as C
 from glaiss_app.monitor import History
+from urllib.parse import urlparse
 
 ENGINE_FIXTURE = {
     "live": {"state": "decoding", "phase": "generating", "prompt_tokens": 51081,
@@ -263,6 +264,41 @@ def test_note_unit_load_phase_measures_activating_to_active():
     assert C.note_unit_load_phase(ph, "llama-q4", "active", "running", 200) is None, \
         "a model staying resident never re-reports a load"
     assert C.note_unit_load_phase(ph, "llama-q4", "inactive", "dead", 300) is None
+
+
+def test_note_unit_load_phase_waits_for_engine_ready():
+    """2026-12-05 (Spec: 'start counting from the systemctl start to the time
+    it starts prefill'): unit 'active' flips in seconds while the weights are
+    still streaming in — with ready_now=False the monitor keeps the clock
+    running (None) until the engine shows READY, so the card reports the real
+    ~1 min, not 'a few seconds'. Legacy callers (ready_now=None) keep the old
+    behaviour."""
+    assert C.note_unit_load_phase({}, "u", "activating", "start", 10) is None
+    ph = {}
+    assert C.note_unit_load_phase(ph, "u", "activating", "start", 10, ready_now=False) is None
+    assert C.note_unit_load_phase(ph, "u", "active", "running", 60, ready_now=False) is None, \
+        "unit active but the engine is not READY yet: keep waiting"
+    dur = C.note_unit_load_phase(ph, "u", "active", "running", 65, ready_now=True)
+    assert dur == 55.0, "the clock runs from the FIRST activating sighting to READY"
+
+
+def test_proxy_endpoint_names_the_door():
+    """2026-12-05: the console chip shows the DOOR's ip:port (single-proxy
+    rule) — LAN ip + the waitroom URL's port, never the console's own."""
+    import glaiss_app.collectors as C2
+    from glaiss_app.monitor import Monitor
+
+    class _Mon:
+        proxy_endpoint = Monitor.proxy_endpoint
+
+    orig = C2.lan_ip
+    C2.lan_ip = lambda: "10.0.0.5"
+    try:
+        got = _Mon().proxy_endpoint()
+    finally:
+        C2.lan_ip = orig
+    assert got == f"10.0.0.5:{urlparse(C2.WAITROOM_URL).port or 8080}", got
+    assert got.endswith(":8080"), "the chip always names the door's port"
 
 
 def test_load_times_roundtrip(tmp_path):

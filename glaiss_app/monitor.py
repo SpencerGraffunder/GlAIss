@@ -304,7 +304,7 @@ class ControlManager:
                 cmd = [str(C.LLPC_SWAP_TO), catalog_name]
                 if force_kill_generation:
                     cmd.append("--force")
-                rc, out, err = await C.run_cmd(cmd, timeout=2400)
+                rc, out, err = await C.run_cmd(cmd, timeout=3000)
                 job.detail["swap_to_rc"] = rc
                 job.detail["swap_to_tail"] = (out or "")[-1000:]
                 if rc != 0:
@@ -333,12 +333,32 @@ class ControlManager:
                 }
             }
         snap = await C.waitroom_snapshot()
-        inflight = snap.get("inflight") or 0
-        if inflight and not force:
-            return {"error": {"code": "request_inflight", "message": f"{inflight} waitroom request(s) are inflight; use force=true only in an emergency", "inflight": inflight}}
+        # Per-target guard (Spec 2026-12-05: "the unload button must work"):
+        # only requests FOR THIS MODEL block the unload — a stream on another
+        # model must not make the button refuse (the old global inflight count
+        # did exactly that). force=true still overrides; waiters for the
+        # target are reported in the job detail, not treated as a block on
+        # their own (a stale harness waiter must not pin the slot forever).
+        target_streams = []
+        for r in (snap.get("inflight_requests") or []):
+            rm = r.get("model") or ""
+            m = (C.resolve_registry_model(self.monitor.registry_models, rm) or {}).get("name") or rm
+            if m == catalog_name:
+                target_streams.append(r)
+        if target_streams and not force:
+            return {"error": {"code": "request_inflight", "message": f"{len(target_streams)} request(s) for {catalog_name} are inflight; use force=true only in an emergency", "inflight": len(target_streams)}}
 
         async def _do(job: ControlJob) -> Dict[str, Any]:
-            state.write_manual(mode="manual", lock_model=None, updated_by="glaiss:unload")
+            # A manual unload must HOLD: 24 h of backstop suppression (the
+            # console's Resume auto, a later Load or a lock resets it), so
+            # neither keep-default-warm nor the slot-watchdog resurrects the
+            # model the operator explicitly unloaded (Spec 2026-12-05).
+            state.write_manual(mode="manual", lock_model=None, updated_by="glaiss:unload", suppress_s=86400.0)
+            job.detail["target_waiters"] = len([
+                w for w in (snap.get("waiting") or [])
+                if ((C.resolve_registry_model(self.monitor.registry_models, w.get("model") or "") or {}).get("name")
+                    or w.get("model")) == catalog_name
+            ])
             if lock and break_lock:
                 state.clear_lock()
             key = C.read_llama_swap_key()
@@ -395,6 +415,22 @@ class ControlManager:
 
 
 class Monitor:
+    def proxy_endpoint(self) -> Optional[str]:
+        """LAN ip:port of the door, for the top-bar chip (Spec 2026-12-05:
+        'a small thing that shows the IP address/port of the glaiss proxy,
+        for adding to other harnesses'). The console never proxies — the
+        chip ALWAYS points at the door (:8080), the single proxy."""
+        host = C.lan_ip()
+        if not host:
+            return None
+        try:
+            from urllib.parse import urlparse
+            port = urlparse(C.WAITROOM_URL).port or 8080
+        except Exception:
+            port = 8080
+        return f"{host}:{port}"
+
+
     def __init__(self, app_module):
         self.app_module = app_module
         self.cache = C.CollectorCache()
@@ -439,17 +475,28 @@ class Monitor:
             }
             services.append(await C.service_row(display, canonical, label, self.cache, gpu_apps, logs))
 
-        # Observed load time per model unit: first activating sighting to first
-        # active sighting, persisted so the number survives console restarts
-        # (Spec 2026-12-02: most recent observed load time next to the Load
-        # button). The 2 s poll quantum is noise against minute-scale loads.
+        # Observed load time per model unit: the systemctl start call to the
+        # engine's first prefillable moment (Spec 2026-12-05 — the old
+        # activating→active number read "a few seconds" while the real load
+        # is the weights reaching GPU, ~1 min on a cold swap). Completion now
+        # waits for the model to appear READY in llama-swap's /running view.
+        # Persisted so the number survives console restarts; the 2 s poll
+        # quantum is noise against minute-scale loads.
         load_now = time.time()
+        ready_units = set()
+        for item in ((running or {}).get("running") or []) if isinstance(running, dict) else []:
+            if (item or {}).get("state") != "ready":
+                continue
+            row = C.resolve_registry_model(self.registry_models, (item or {}).get("model") or "")
+            if row and row.get("unit"):
+                ready_units.add(row["unit"])
         for r in services:
             unit = r.get("unit")
             if unit in C.MODEL_PORTS:
                 dur = C.note_unit_load_phase(
                     self.load_phases, unit, r.get("state") or "",
-                    r.get("sub_state") or "", load_now)
+                    r.get("sub_state") or "", load_now,
+                    ready_now=(unit in ready_units))
                 if dur is not None:
                     try:
                         state.record_load_time(unit, dur, load_now)
@@ -612,6 +659,7 @@ class Monitor:
                 "loaded_state": loaded_state,
                 "loaded_unit": loaded_unit,
                 "llama_swap_running": running,
+                "proxy_endpoint": self.proxy_endpoint(),
                 "lock": lock,
                 "manual_control": manual,
                 "on_demand_disabled": on_demand_disabled,

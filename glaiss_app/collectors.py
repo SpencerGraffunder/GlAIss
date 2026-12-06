@@ -490,18 +490,27 @@ def parse_slots_metrics(payload: Any, prev: Dict[Any, tuple], now: float,
 
 
 def note_unit_load_phase(phases: Dict[str, Dict[str, Any]], unit: str,
-                         state: str, sub_state: str, now: float) -> Optional[float]:
+                         state: str, sub_state: str, now: float,
+                         ready_now: Optional[bool] = None) -> Optional[float]:
     """One step of the load-time observer; returns seconds on completion.
 
-    Observed load time = the unit's first ``activating`` sighting to its first
-    ``active`` sighting. ``phases`` is the persistent per-unit observer state
-    (kept by the monitor). The 2 s poll quantum is far below minute-scale
-    model loads, so the measurement is honest to within a poll (Spec 2026-12-02:
-    show the most recent observed load time next to the load button).
+    Observed load time = the unit's first ``activating`` sighting to the
+    moment the ENGINE behind it is ready to prefill (Spec 2026-12-05: count
+    from the systemctl start call to the first prompt it can serve — the unit
+    alone flips ``active`` in seconds while the weights are still loading, so
+    the old activating→active number read "a few seconds" for a ~1 min load).
+    ``ready_now``: None = legacy completion on ``active`` (pure-unit callers
+    and the old tests); True/False = complete only once the model shows up
+    READY in llama-swap's /running view. ``phases`` is the persistent
+    per-unit observer state (kept by the monitor). The 2 s poll quantum is
+    far below minute-scale model loads, so the measurement is honest to
+    within a poll.
     """
     cur = phases.get(unit) or {}
     if state == "active":
         if cur.get("phase") == "starting":
+            if ready_now is False:
+                return None             # unit up; engine weights still loading
             phases[unit] = {"phase": "loaded", "t0": now}
             return max(0.0, now - float(cur.get("t0") or now))
         phases.setdefault(unit, {"phase": "loaded", "t0": now})
@@ -512,6 +521,37 @@ def note_unit_load_phase(phases: Dict[str, Dict[str, Any]], unit: str,
         return None
     phases[unit] = {"phase": "off", "t0": now}
     return None
+
+
+_LAN_IP: Optional[str] = None
+
+
+def lan_ip() -> Optional[str]:
+    """LAN-side IPv4 of this host, for the console's proxy chip.
+
+    The UDP connect trick: an UNCONNECTED datagram socket's connect() picks
+    the default route's source address without sending a packet — the same
+    address a client on the LAN would reach us on. Cached (it is stable per
+    boot); None when the box has no route at all.
+    """
+    global _LAN_IP
+    if _LAN_IP is not None:
+        return _LAN_IP
+    s = None
+    try:
+        import socket
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        _LAN_IP = s.getsockname()[0]
+    except Exception:
+        _LAN_IP = None
+    finally:
+        try:
+            if s is not None:
+                s.close()
+        except Exception:
+            pass
+    return _LAN_IP
 
 
 async def engine_metrics(port: Optional[int], api_key: Optional[str] = None,

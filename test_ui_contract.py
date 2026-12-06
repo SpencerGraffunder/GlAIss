@@ -220,7 +220,7 @@ def test_running_card_shows_live_prompt_progress_then_generation_count():
     assert "engine_live_running" in split, \
         "the active-card count comes from the ENGINE's own slot count"
     extrap = js.split("function anchorLive")[1].split("function activityBoxes")[0]
-    assert "processing prompt ·" in extrap and "generating ·" in extrap, \
+    assert "prefill ·" in extrap and "generating ·" in extrap, \
         "the extrapolator produces prefill percent, then the generated token count"
     assert "engine_live_prompt_read" in extrap and "engine_live_prompt_total" in extrap \
         and "engine_live_generated" in extrap, "the engine live block feeds the anchor"
@@ -254,8 +254,8 @@ def test_top_bar_counts_engine_state_not_door_admission():
     html, js = _html_and_js()
     assert "$('stat-busy').textContent = es.activeIdx.length;" in js, \
         "generating tile = requests in an engine serving slot"
-    assert "$('stat-wait').textContent = (m.waiting || []).length + es.engineQueued;" in js, \
-        "waiting tile = door-held PLUS admitted-but-engine-queued"
+    assert "$('stat-wait').textContent = (m.waiting || []).length + (m.held_requests || []).length + es.engineQueued;" in js, \
+        "waiting tile = door-held (swap parks + engine-down waits) PLUS admitted-but-engine-queued"
 
 
 def test_ram_and_vram_tiles_show_used_over_total():
@@ -325,17 +325,95 @@ def test_queue_strip_cannot_be_squeezed_by_tab_content():
     html, js = _html_and_js()
     m = re.search(r"#queue-strip\{([^}]*)\}", html)
     assert m, "the #queue-strip base rule must exist"
-    assert "height:88px" in m.group(1), "fixed height (2026-12-01 rule)"
+    assert "height:72px" in m.group(1), "fixed height (52px card + padding, 2026-12-05 resize)"
     assert "flex:none" in m.group(1), "flex:none — the strip never shrinks (2026-12-04)"
 
 
 def test_honest_state_words_no_parked_and_loaded_together():
-    """Unloading shows 'unloading', the incoming model shows 'loading', and the
-    loaded model reports 'processing prompt'/'working' instead of 'idle'."""
+    """Spec 2026-12-05 vocabulary: loading, prefill (was 'processing prompt'),
+    generating (was 'working'), loaded (was 'ready'), unloaded (was 'ready'
+    small text), disabled (was 'parked'). The old words stay dead."""
     html, js = _html_and_js()
-    for word in ("unloading", "loading", "processing prompt", "working"):
+    for word in ("unloading", "loading", "prefill", "generating", "loaded",
+                 "unloaded", "disabled"):
         assert word in js, f"modelRowStatus must be able to say '{word}'"
+    for old in ("badge('parked'", "badge('working'", "badge('processing prompt'",
+                "window closed"):
+        assert old not in js, f"retired status word is back: {old}"
     assert "badge('idle'" not in js, "the catalog no longer labels a loaded model idle"
+
+
+def test_model_status_colors_disabled_red_unloaded_yellow():
+    """Spec 2026-12-05: disabled = red badge, unloaded = yellow badge, every
+    other status keeps the green loaded badge — same highlight style, one
+    color per case."""
+    _, js = _html_and_js()
+    assert "badge('disabled','error')" in js, "disabled wears the red badge"
+    assert "badge('unloaded','locked')" in js, "unloaded wears the yellow badge"
+    for word in ("loading", "prefill", "generating", "loaded", "unloading"):
+        assert f"badge('{word}','loaded')" in js, f"'{word}' stays green"
+
+
+def test_cards_are_the_2026_12_05_compact_size():
+    """Spec 2026-12-05: cards shrunk to 320x52 (status span 132px, one meta
+    line), the strip follows at 72px. Pinned so a stray edit cannot grow them
+    back silently."""
+    html, _ = _html_and_js()
+    box = re.search(r"\.qbox\{([^}]*)\}", html)
+    assert box and "width:320px" in box.group(1) and "height:52px" in box.group(1), \
+        "cards are 320x52"
+    st = re.search(r"\.qbox \.st\{([^}]*)\}", html)
+    assert st and "flex:0 0 132px" in st.group(1), "status span keeps its fixed 132px"
+    m = re.search(r"\.qbox \.m\{([^}]*)\}", html)
+    assert m and "font-size:10px" in m.group(1) and "max-height:14px" in m.group(1), \
+        "the meta line is the single 10px line"
+
+
+def test_brand_carries_the_favicon_left_of_the_title():
+    """Spec 2026-12-05: the icon sits left of the GLAISS title."""
+    html, _ = _html_and_js()
+    brand = re.search(r'<div id="brand">(.*?)</div>', html)
+    assert brand, "the brand element exists"
+    assert brand.group(1).startswith("<img "), \
+        "the icon is the first child, left of the title"
+
+
+def test_proxy_chip_shows_the_door_address():
+    """Spec 2026-12-05: a small top-bar chip shows the door's ip:port for
+    pointing harnesses at, click copies the base URL. The console itself never
+    proxies — the chip always names the door."""
+    html, js = _html_and_js()
+    assert 'id="proxy-tile"' in html and 'id="proxy-endpoint"' in html
+    assert "m.proxy_endpoint" in js, "the chip reads the monitor's proxy_endpoint"
+    assert "proxy_endpoint" in js.split("function renderMonitor")[1][:2600], \
+        "the chip is filled from the monitor snapshot on every poll"
+    assert "clipboard.writeText" in js and "/v1" in js, "click copies the OpenAI base URL"
+    assert "stat-proxy" not in html, "the removed door-address tile name stays dead"
+
+
+def test_held_requests_are_visible_in_the_queue():
+    """Spec 2026-12-05: a request the DOOR holds (swap park, engine-down wait)
+    must show even when its model is not loaded — before this, only requests
+    the door had admitted were visible."""
+    html, js = _html_and_js()
+    assert "held_requests" in js, "the door's held list feeds the queue strip"
+    held_block = js.split("(m?.held_requests||[]).forEach")[1].split("});")[0]
+    assert "waiting for a text slot" in held_block and "holding (recent swap)" in held_block, \
+        "held cards say WHY they are held"
+    assert "waiting <b>" in held_block, "held cards count their wait"
+    assert "promptSpan(null, h.prompt_tokens_est)" in held_block, \
+        "held cards show the door estimate, like queued cards"
+
+
+def test_log_follow_forces_the_main_scroller_down():
+    """Spec 2026-12-05: with follow on, the newest line must be pinned — the
+    old only-if-already-at-bottom gate left him scrolling ~500 lines to the
+    newest entry on every page load. Both the log box AND the pane scroller
+    behind it get forced down."""
+    _, js = _html_and_js()
+    assert "box.scrollTop = box.scrollHeight" in js, "the log box is pinned"
+    assert "pane.scrollTop = pane.scrollHeight" in js, "the main scroller is pinned too"
+    assert "atBottom" not in js, "the already-at-bottom gate is gone"
 
 
 def test_secondary_stats_render_as_whole_numbers():

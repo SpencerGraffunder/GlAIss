@@ -74,7 +74,7 @@ install_waitroom() {
   echo "==> installing llpc waitroom-side code into $LLPC_SWAP"
   backup="$LLPC_SWAP/.pre-glaiss-$(date +%Y%m%d-%H%M%S)"
   install -d -o graffunder -g graffunder "$backup"
-  for f in waitroom.py current-model.sh slot-watchdog.py; do
+  for f in waitroom.py current-model.sh slot-watchdog.py swap-to.sh keep-default-warm.sh; do
     if [[ -e "$LLPC_SWAP/$f" ]]; then
       install -o graffunder -g graffunder "$LLPC_SWAP/$f" "$backup/$f"
     fi

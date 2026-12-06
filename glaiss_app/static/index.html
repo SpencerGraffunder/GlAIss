@@ -17,12 +17,13 @@
   button{font:inherit} input[type=checkbox]{accent-color:var(--accent);width:15px;height:15px;margin:0}
   #topbar{border-bottom:1px solid var(--border);background:var(--panel);padding:9px 14px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
   #brand{font-weight:800;letter-spacing:1px;color:var(--accent)} #brand small{color:var(--dim);font-weight:400;margin-left:7px}
+  #brand img{width:18px;height:18px;vertical-align:-4px;margin-right:8px;border-radius:4px}
   /* Only shown when something is actually broken; when healthy the row is empty. */
   .stats{display:flex;gap:15px;flex-wrap:wrap;align-items:center;min-width:0}
   /* Fixed tile widths (Spec 2026-12-01): nothing on this page may change size
      dynamically and shift its neighbours — a value change repaints inside a
      tile of constant width, ellipsis guards any string that outgrows it. */
-  .stat{flex:0 0 auto;width:92px}.stat.w-model{width:258px}
+  .stat{flex:0 0 auto;width:92px}.stat.w-model{width:258px}.stat.w-proxy{width:172px}
   .stat .label{font:10px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.55px;white-space:nowrap}
   .stat .value{font-size:14px;font-weight:700;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.v-accent{color:var(--accent)}.v-blue{color:var(--accent2)}.v-warn{color:var(--warn)}.v-err{color:var(--err)}
   /* The offline pill appears on failure; its slot is reserved so appearing
@@ -38,7 +39,7 @@
   .danger{background:#3d1d22;border-color:#753137;color:#ffb8ba!important}
   .danger:hover:not(:disabled){border-color:var(--err)}
   /* Queue strip: one row, always swipeable left/right, never a vertical list.
-     Height is FIXED (not min-height): the row is 88px with cards or without
+     Height is FIXED (not min-height): the row is 72px with cards or without
      them, so cards appearing never push the pane below down
      (Spec 2026-12-01: nothing shifts other elements).
      flex:none is what makes that promise true: as a plain flex item of the
@@ -47,19 +48,22 @@
      the strip takes the rest) — every tab then clipped the cards to a
      different sliver (Spec's "queue shows weirdly depending on the tab",
      found 2026-12-04 by tab-wise pixel diffs with the card state frozen). */
-  #queue-strip{border-bottom:1px solid var(--border);background:var(--panel2);padding:8px 14px;display:flex;align-items:center;gap:12px;overflow-x:auto;overflow-y:hidden;height:88px;flex:none}
+  #queue-strip{border-bottom:1px solid var(--border);background:var(--panel2);padding:8px 14px;display:flex;align-items:center;gap:12px;overflow-x:auto;overflow-y:hidden;height:72px;flex:none}
   .qs-title{color:var(--dim);font:10px var(--mono);text-transform:uppercase;letter-spacing:1px;flex:0 0 auto;cursor:help}
   .qboxes{display:flex;gap:9px;flex-wrap:nowrap;min-width:0}
   /* Cards are a fixed box in every state (queued/running/behind/done): same
-     width, same height, queue→processing never resizes a card. */
-  .qbox{flex:0 0 auto;width:360px;height:70px;border:1px solid var(--border);background:#1b2027;border-radius:5px;padding:7px 9px;overflow:hidden}
+     width, same height, queue→generating never resizes a card. Sized by the
+     2026-12-05 pass (Spec: "make the cards smaller"): 320x52 — name 12px
+     ellipsised into ~160px, status fixed 132px, one meta line 10px; the strip
+     is 72px so a card plus its padding clears the row on every tab. */
+  .qbox{flex:0 0 auto;width:320px;height:52px;border:1px solid var(--border);background:#1b2027;border-radius:5px;padding:5px 10px;overflow:hidden}
   .qbox.running{border-color:var(--accent)}.qbox.running.behind{border-color:rgba(66,211,163,.38);background:#182019}.qbox.queued{border-color:rgba(66,211,163,.38);background:#182019}.qbox.done{opacity:.6;border-color:#2f3a44}.qbox.blocked{border-color:var(--warn);opacity:.75}
   .qbox .a{display:flex;gap:8px;align-items:center}
-  .qbox .a b{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .qbox .a b{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
   /* Status lives in a fixed-width box: "generating · 447 tokens" grows and
      shrinks its number inside the box, and the label beside it never moves. */
-  .qbox .st{flex:0 0 178px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
-  .qbox .m{font-size:11px;color:var(--dim);display:flex;gap:10px;flex-wrap:wrap;align-content:flex-start;margin-top:5px;max-height:34px;overflow:hidden}.qbox b{color:var(--text)}
+  .qbox .st{flex:0 0 132px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+  .qbox .m{font-size:10px;color:var(--dim);display:flex;gap:10px;flex-wrap:nowrap;align-content:flex-start;margin-top:3px;max-height:14px;overflow:hidden}.qbox b{color:var(--text)}
   .qbox .live{color:var(--accent);font-weight:700}
   #queue-hint{color:var(--dim);font-size:11px;font-style:italic}
   #ops{flex:1 1 auto;min-height:260px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;background:#0d1014}
@@ -127,15 +131,16 @@
 </head>
 <body>
 <header id="topbar">
-  <div id="brand">GLAISS</div>
+  <div id="brand"><img src="/favicon.ico?v=20261205" alt="">GLAISS</div>
   <span id="offline-slot"><div id="offline"><span class="dot"></span><span id="offline-text">disconnected</span></div></span>
   <div class="stats">
     <div class="stat w-model"><div class="label">loaded model</div><div class="value v-blue" id="stat-loaded">—</div></div>
     <div class="stat"><div class="label" title="Requests the engine is working on or streaming right now.">generating</div><div class="value v-accent" id="stat-busy">0</div></div>
-    <div class="stat"><div class="label" title="Requests the door is holding back from the engine — queued behind the running batch, parked for a disabled model, or outside its window.">waiting</div><div class="value" id="stat-wait">0</div></div>
+    <div class="stat"><div class="label" title="Requests the door is holding back from the engine — held for a recent swap or an engine outage, queued behind the running batch, parked for a disabled model, or outside its window.">waiting</div><div class="value" id="stat-wait">0</div></div>
     <div class="stat"><div class="label" title="Estimated wall draw, not a sensor reading — see hover.">wall ~</div><div class="value" id="stat-power">—</div></div>
     <div class="stat"><div class="label">RAM</div><div class="value" id="stat-ram">—</div></div>
     <div class="stat"><div class="label">VRAM</div><div class="value" id="stat-vram">—</div></div>
+    <div class="stat w-proxy" id="proxy-tile" title="Point harnesses at the door: http://IP:port/v1 (OpenAI-compatible). Click to copy."><div class="label">proxy</div><div class="value" id="proxy-endpoint">—</div></div>
   </div>
 </header>
 
@@ -305,8 +310,8 @@ function anchorLive(s) {
   // NOTE: Strata's live block only publishes prompt_read at read-block
   // boundaries (0 → 12800 → 25600...), and there is NO finer source in the
   // payload (engine_prompt_read is this request's to-process SIZE, constant).
-  // So during the first block (~5 s) the card honestly says 'processing
-  // prompt' without a percent; from the first boundary on, the rate is learned
+  // So during the first block (~5 s) the card honestly says 'prefill' without
+  // a percent; from the first boundary on, the rate is learned
   // and the % ticks at 10 Hz until it flips to generating. (Spec 2026-11-26.)
   const prev = state.live;
   // A render can happen twice against the SAME snapshot (poll + WS push in the
@@ -344,9 +349,9 @@ function liveStatus(now = Date.now()) {
   if (!a) return null;
   const dt = Math.min(2.5, Math.max(0, (now - a.t) / 1000));
   if (a.phase === 'reading') {
-    if (!(a.tot > 0)) return { status: 'processing prompt', title: 'How much of the prompt the engine has read — it updates as it goes.' };
+    if (!(a.tot > 0)) return { status: 'prefill', title: 'How much of the prompt the engine has read — it updates as it goes.' };
     const rd = Math.min(a.tot, (a.rd || 0) + a.rateRead * dt);
-    return { status: `processing prompt · ${Math.min(99, Math.round(100 * rd / a.tot))}%`,
+    return { status: `prefill · ${Math.min(99, Math.round(100 * rd / a.tot))}%`,
              title: 'How much of the prompt the engine has read — it updates as it goes.' };
   }
   let g = a.gen == null ? null : Math.floor(a.gen + a.rateGen * dt);
@@ -424,6 +429,21 @@ function activityBoxes(m) {
       boxes.push(b);
     });
   }
+  (m?.held_requests||[]).forEach(h => {
+    // Held at the DOOR — a hysteresis park or an engine-down wait. These never
+    // reached the door's request queue, so before the door published them they
+    // were invisible (Spec 2026-12-05: a request in the queue must show even
+    // when its model is not loaded).
+    const b = document.createElement('div');
+    b.className = 'qbox queued';
+    const label = h.phase === 'hold' ? 'holding (recent swap)' : 'waiting for a text slot';
+    const tip = h.phase === 'hold'
+      ? 'The door is holding this request while a recent model swap settles — it proceeds on its own the moment the hold ends.'
+      : 'The engine is down or busy (video workload?). The request waits at the door and goes through the moment a text slot is free.';
+    b.innerHTML = `<div class="a"><b>${esc(h.model || 'unnamed')}</b><span class="small st" title="${esc(tip)}">${esc(label)}</span></div>`
+      + `<div class="m"><span>waiting <b>${fmt(h.waited_s,'s')}</b></span>${promptSpan(null, h.prompt_tokens_est)}</div>`;
+    boxes.push(b);
+  });
   (m?.waiting||[]).forEach(w => {
     const b = document.createElement('div');
     b.className = 'qbox ' + (w.blocked ? 'blocked' : 'queued');
@@ -500,7 +520,7 @@ function renderMonitor(d) {
   const es = engineSplit(m);
   $('stat-busy').textContent = es.activeIdx.length;
   $('stat-busy').className = 'value ' + (es.activeIdx.length > 0 ? 'v-accent' : '');
-  $('stat-wait').textContent = (m.waiting || []).length + es.engineQueued;
+  $('stat-wait').textContent = (m.waiting || []).length + (m.held_requests || []).length + es.engineQueued;
   // Kept for the Metrics tab's "tps now" readout (the top-bar tiles are gone).
   if (s.prefill_tps != null) state.lastPrefill = s.prefill_tps;
   if (s.decode_tps != null) state.lastDecode = s.decode_tps;
@@ -511,6 +531,9 @@ function renderMonitor(d) {
   // never a confident 0/0 GB (Spec's UI audit 2026-12-04).
   $('stat-vram').textContent=fracGB(s.vram_used_mib==null?null:s.vram_used_mib*1048576,
                                     s.vram_total_mib==null?null:s.vram_total_mib*1048576);
+  // The door's LAN address:port, for pointing harnesses at (Spec 2026-12-05).
+  // Click copies the OpenAI-style base URL.
+  $('proxy-endpoint').textContent = m.proxy_endpoint || '—';
   renderQueue(m);
   renderGpuCards(d); renderTraffic(d); renderComfy(d); renderStt(d);
   // Jobs first: a running load/unload job must be in state.jobs before the
@@ -539,7 +562,7 @@ function renderCurrent(d) {
 function fmtLoadDur(s){ if (s==null) return '—'; if (s<60) return Math.round(s)+'s'; const m=Math.floor(s/60); const rs=Math.round(s%60); return m+'m'+String(rs).padStart(2,'0')+'s'; }
 function loadTimeText(x){
   const t = x.last_load_at ? new Date(x.last_load_at*1000).toLocaleTimeString() : '';
-  return `<span class="small" title="${x.last_load_at?'Watched load at '+t:'The console records a load when it watches the unit go from off to active.'}">last load ${fmtLoadDur(x.last_load_seconds)}</span>`;
+  return `<span class="small" title="${x.last_load_at?'Watched load at '+t:'The console records a load from the moment the unit starts to the moment the engine is ready to prefill.'}">last load ${fmtLoadDur(x.last_load_seconds)}</span>`;
 }
 
 function modelActions(x){ const dis=x.unlisted?'disabled':'';
@@ -547,13 +570,13 @@ function modelActions(x){ const dis=x.unlisted?'disabled':'';
   <button class="mini" onclick='unloadModel(${jsAttr(x.name)})'>Unload</button></div>`;
 }
 
-// A row's single honest status word. Only ONE of these can show at a time, so
-// "loaded" and "parked" can never sit side by side mid-unload, and the loaded
-// model says what the engine is actually doing instead of "idle".
+// A row's single honest status word (Spec 2026-12-05 vocabulary): loading,
+// prefill, generating, loaded, unloaded, disabled. Colors: disabled = red,
+// unloaded = yellow, everything else = green (same badge highlighting).
 function modelRowStatus(x, d) {
   const job = (state.jobs||[]).find(j => j.model===x.name && ['queued','running'].includes(j.status));
   if (job) {
-    if (job.action==='unload') return badge('unloading','locked');
+    if (job.action==='unload') return badge('unloading','loaded');
     if (job.action==='load') return badge('loading','loaded');
     return badge(job.action,'');
   }
@@ -561,13 +584,13 @@ function modelRowStatus(x, d) {
     const s=d.system||{}, m=d.model||{};
     const working = (m.active===x.name || !m.active) && (m.inflight||0)>0;
     const phase = String(s.engine_phase||'').toLowerCase();
-    if (working && /prefill|prompt|read/.test(phase)) return badge('processing prompt','loaded');
-    if (working) return badge('working','loaded');
+    if (working && /prefill|prompt|read/.test(phase)) return badge('prefill','loaded');
+    if (working) return badge('generating','loaded');
     return badge('loaded','loaded') + (x.on_demand===false ? ' <span class="small" title="On demand is off: this keeps serving, but a NEW request naming it will wait.">off demand</span>' : '');
   }
-  if (x.on_demand===false) return badge('parked','locked');
-  if (x.allowed_now===false) return badge('window closed','locked');
-  return '<span class="small" title="Not loaded; a request naming it will load it.">ready</span>';
+  if (x.on_demand===false) return badge('disabled','error');
+  if (x.allowed_now===false) return badge('disabled','error');
+  return badge('unloaded','locked');
 }
 
 function modelSpeedText(x) {
@@ -700,20 +723,35 @@ window.setOnDemand=async (name,enabled)=>{
   } catch(e){ apply(!enabled); alert(e.message); }          // revert to the pre-click value
 };
 $('refresh-state').onclick=poll;
+// Click the proxy chip → copy the harness base URL (Spec 2026-12-05).
+$('proxy-tile').onclick = async () => {
+  const ep = state.data?.model?.proxy_endpoint;
+  if (!ep) return;
+  try { await navigator.clipboard.writeText(`http://${ep}/v1`);
+    $('proxy-endpoint').textContent = 'copied';
+    setTimeout(() => { $('proxy-endpoint').textContent = state.data?.model?.proxy_endpoint || '—'; }, 900);
+  } catch(e) { /* clipboard unavailable — the value is still on the tile */ }
+};
 
-// Logs follow mode: keep the newest line pinned ONLY when the view was already
-// at the bottom. If the operator scrolled up to read, leave them there.
+// Logs follow mode: ALWAYS pin the newest line while follow is on (Spec
+// 2026-12-05: "force the main scroller down all the way" — the old
+// only-if-already-at-bottom gate is what stranded him 500 lines from the
+// newest line on every page load). Scrolling up to read while follow is on
+// simply gets re-pinned at the next 3 s tick; turn follow off to read.
 async function pollLogs(){
   const q=new URLSearchParams({limit:500});
   if($('log-unit').value)q.set('unit',$('log-unit').value);
   if($('log-level').value)q.set('level',$('log-level').value);
   const box=$('log-box');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   try{
     const d=await(await fetch('/api/logs?'+q)).json();
     $('log-status').textContent=d.status?.running?`journal follow active · ${d.logs.length} shown`:'journal collector not running';
     box.innerHTML=d.logs.map(x=>`<div class="log ${x.severity}"><span class="time">${new Date(x.ts*1000).toLocaleTimeString()}</span><span class="unit">${esc((x.unit||[]).join(','))}</span>${esc(x.text)}</div>`).join('');
-    if ($('log-follow').checked && atBottom) box.scrollTop = box.scrollHeight;
+    if ($('log-follow').checked) {
+      box.scrollTop = box.scrollHeight;                    // the log box…
+      const pane = document.querySelector('.ops-body');    // …and the main scroller behind it
+      if (pane) pane.scrollTop = pane.scrollHeight;
+    }
   }catch(e){$('log-status').textContent='logs unavailable';}
 }
 function drawChart(id,key,color,scaleTotal){ const c=$(id), dpr=devicePixelRatio||1; c.width=c.clientWidth*dpr;c.height=c.clientHeight*dpr; const g=c.getContext('2d'); g.scale(dpr,dpr); const w=c.clientWidth,h=c.clientHeight; g.clearRect(0,0,w,h); const xs=(state.history.samples||[]); if(!xs.length)return; const vals=xs.map(x=>x[key]).filter(v=>v!=null); if(vals.length<2)return; const max=scaleTotal||Math.max(...vals,1), min=0; g.strokeStyle='#272e38';g.lineWidth=1; for(let i=0;i<=3;i++){let y=h-(i/3)*h;g.beginPath();g.moveTo(34,y);g.lineTo(w-4,y);g.stroke();g.fillStyle='#667281';g.fillText(Math.round(max*i/3),0,y-3)} g.beginPath(); xs.forEach((x,i)=>{const v=x[key]; if(v==null)return; const px=34+(i/(xs.length-1))*(w-38), py=h-((v-min)/(max-min||1))*(h-10); i?g.lineTo(px,py):g.moveTo(px,py)}); g.strokeStyle=color;g.lineWidth=2;g.stroke(); }

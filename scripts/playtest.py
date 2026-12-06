@@ -185,15 +185,15 @@ def run(url: str, out: Path) -> int:
               str([(t["id"], t["w"]) for t in base["tiles"]]))
 
         # PHASE 2 — every tab opens; the four charts must have real painted
-        # pixels; and the queue strip must stay 88px on EVERY tab (2026-12-04:
-        # as a shrinkable flex item it used to collapse per tab content).
+        # pixels; and the queue strip must stay 72px on EVERY tab (2026-12-05:
+        # 52px cards + padding; the 2026-12-04 flex:none rule still holds).
         strip_h = {}
         for tab in TABS:
             page.click(f'#ops-tabs [data-tab="{tab}"]')
             time.sleep(0.7)
             strip_h[tab] = round(page.evaluate(
                 "() => document.getElementById('queue-strip').getBoundingClientRect().height"))
-        check("queue strip stays 88px on every tab", all(h == 88 for h in strip_h.values()),
+        check("queue strip stays 72px on every tab", all(h == 72 for h in strip_h.values()),
               str(strip_h))
         page.add_script_tag(content=BASE_JS)
         after_tabs = read_bridge(page, "ptBase")
@@ -208,7 +208,7 @@ def run(url: str, out: Path) -> int:
         moved = {k: (base["anchors"][k], again["anchors"][k])
                  for k in base["anchors"] if base["anchors"][k] != again["anchors"].get(k)}
         check("nothing shifts as values change", not moved, str(moved)[:200])
-        check("queue strip fixed height 88px", again["queue_h"] == 88, str(again["queue_h"]))
+        check("queue strip fixed height 72px", again["queue_h"] == 72, str(again["queue_h"]))
 
         # PHASE 4 — the __autoplay hook: synthetic traffic through the REAL
         # render path; cards must be fixed-size and carry the 2-value contract.
@@ -227,7 +227,7 @@ def run(url: str, out: Path) -> int:
             cards = [c for c in all_cards if "done" not in c["cls"]]
             check("cards render for synthetic traffic", len(cards) == 4,
                   str([c["cls"] for c in all_cards]))
-            check("cards fixed 360x70", all(c["w"] == 360 and c["h"] == 70 for c in all_cards),
+            check("cards fixed 320x52", all(c["w"] == 320 and c["h"] == 52 for c in all_cards),
                   str([(c["w"], c["h"]) for c in all_cards]))
             check("card bottom is exactly 2 values (done cards: 1)",
                   all(c["m_spans"] == (1 if "done" in c["cls"] else 2) for c in all_cards),
@@ -281,8 +281,8 @@ def run(url: str, out: Path) -> int:
                 "() => document.getElementById('queue-strip').getBoundingClientRect().height"))
         mob = p2.evaluate(MOBILE_JS)
         p2.screenshot(path=str(out / "05-phone.png"), full_page=False)
-        check("mobile: queue strip stays 88px on every tab",
-              all(h == 88 for h in mob_strip.values()), str(mob_strip))
+        check("mobile: queue strip stays 72px on every tab",
+              all(h == 72 for h in mob_strip.values()), str(mob_strip))
         check("mobile: page never scrolls", not mob["page_scroll"], str(mob))
         check("mobile: no clipped controls", not mob["clipped"], str(mob["clipped"])[:200])
         check("mobile: queue strip scrolls sideways only",

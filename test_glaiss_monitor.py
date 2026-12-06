@@ -86,7 +86,11 @@ def test_control_lock_and_inflight_guards(tmp_path, monkeypatch):
     _, m = make_monitor(tmp_path, monkeypatch)
 
     async def fake_waitroom():
-        return {"loaded_model": "Text A", "active": "Media B", "inflight": 1, "waiting": []}
+        # 2026-12-05: the unload guard is PER-TARGET — it reads the request
+        # LIST, so the fixture expresses "the inflight request is FOR Media B"
+        # (a stream on another model must not block an unload).
+        return {"loaded_model": "Text A", "active": "Media B", "inflight": 1, "waiting": [],
+                "inflight_requests": [{"model": "Media B", "req_id": "r1"}]}
 
     monkeypatch.setattr(collectors, "waitroom_snapshot", fake_waitroom)
 

@@ -878,6 +878,115 @@ async def t_card_progress_flows_through_queue_state():
            "card-progress: waited_s still present for the card's wait fields")
 
 
+# ---------------------------------------------- 2026-12-05 never-fail batch
+
+async def t_cancel_load_stands_down_for_queued_waiter():
+    """A cancelled load must not shoot down a SECOND caller waiting for the
+    same model: the unload loop sees the queued waiter and stands down (Spec
+    2026-12-05 — the old loop only watched the ACTIVE holder, so a re-pick
+    that had not acquired a slot yet got its load killed under it)."""
+    async with Harness(running=[FLASH], quantum=30.0, idle_switch=30.0,
+                       wait_s=30.0) as h:
+        arb = h.client.server.app["arb"]
+        swap = h.client.server.app["swap"]
+        sess = h.client.server.app["session"]
+
+        async def hold_slot():
+            return await arb.acquire(FLASH, 30.0)
+
+        slot = asyncio.create_task(hold_slot())
+        await asyncio.sleep(0.2)
+
+        async def queued():
+            return await arb.acquire(DS, 30.0)
+
+        w = asyncio.create_task(queued())
+        await asyncio.sleep(0.3)
+        ck(any(x["model"] == DS for x in arb.snapshot()["waiting"]),
+           "standdown-queue: a DS waiter is queued behind the slot holder")
+        before = len(h.st.unloads)
+        await W._cancel_load(sess, swap, arb, DS, time.time(), None)
+        ck(len(h.st.unloads) == before,
+           "standdown-queue: the queued waiter stopped the cancel unload")
+        w.cancel()
+        slot.cancel()
+        for tsk in (w, slot):
+            try:
+                await tsk
+            except asyncio.CancelledError:
+                pass
+
+
+async def t_cancel_load_stands_down_for_fresh_intent():
+    """A re-pick (console Load button / harness re-request) that lands during
+    the cancel writes a NEWER intent naming the model — the unload loop must
+    stand down instead of fighting the new load (the 'half the time the load
+    button doesn't work' fingerprint)."""
+    async with Harness(running=[FLASH], wait_s=30.0) as h:
+        arb = h.client.server.app["arb"]
+        swap = h.client.server.app["swap"]
+        sess = h.client.server.app["session"]
+        with open(h.intent_file, "w") as f:
+            json.dump({"model": DS, "at": time.time() + 30.0}, f)  # newer than the cancel
+        before = len(h.st.unloads)
+        await W._cancel_load(sess, swap, arb, DS, time.time(), None)
+        ck(len(h.st.unloads) == before,
+           "standdown-intent: a newer intent for the target stops the unload")
+
+
+async def t_cancel_clears_the_stale_intent():
+    """The cancelled request's own intent (which named the model it was
+    loading) must be cleared by the cancel — otherwise the idle backstops
+    would restore a model whose caller left (Spec 2026-12-05)."""
+    async with Harness(running=[FLASH], hold=180.0, wait_s=30.0) as h:
+        h.st.gate_delay = 3.0
+        with open(h.intent_file, "w") as f:
+            json.dump({"model": Q27, "at": time.time()}, f)
+        t = asyncio.create_task(h.client.post("/v1/chat/completions",
+                                              json={"model": Q27_ALIAS}))
+        await asyncio.sleep(0.5)
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+        await asyncio.sleep(2.5)         # watcher poll + background unload
+        ck(Q27 in h.st.unloads,
+           "intent-clear: the cancelled load is being cancelled")
+        ck(h.intent() is None, "intent-clear: the stale intent is gone from disk")
+
+
+async def t_held_requests_visible_in_state():
+    """Spec 2026-12-05: a request parked in the hysteresis hold was invisible
+    to /state — it must show with its model, phase and wait time, and vanish
+    the moment it is gone."""
+    now = time.time()
+    async with Harness(running=[FLASH], hold=30.0, lastswap=now,
+                       wait_s=30.0, park_wake=0.2) as h:
+        t = asyncio.create_task(h.client.post("/v1/chat/completions",
+                                              json={"model": DS}))
+        await asyncio.sleep(0.8)
+        async with h.client.get("/state") as r:
+            d = await r.json()
+        held = d.get("held_requests") or []
+        ck(any(x.get("model") == DS for x in held),
+           "held: the parked request shows in /state")
+        ck(any(x.get("phase") == "hold" for x in held),
+           "held: the hold phase is named")
+        ck(all(x.get("waited_s") is not None for x in held),
+           "held: the wait time rides along")
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+        await asyncio.sleep(0.5)
+        async with h.client.get("/state") as r:
+            d = await r.json()
+        ck(not (d.get("held_requests") or []),
+           "held: a departed request leaves the list")
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
 
 

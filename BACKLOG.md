@@ -5,6 +5,10 @@ FIRST, then gets implemented, then gets marked fixed. One line per item, newest
 at the bottom of its section. Nothing leaves this file when fixed — status just
 flips, with the commit/deploy reference.
 
+## Open (2026-12-05 batch, Spec)
+
+- **Top bar: proxy IP:port chip** for pointing harnesses at the door.
+
 ## Fixed
 
 - **[2026-12-03] slot-watchdog `parked()` counted nothing** — read the wrong
