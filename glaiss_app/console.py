@@ -142,7 +142,10 @@ async def index():
 
 @app.get("/favicon.ico")
 async def favicon():
-    return FileResponse(STATIC_DIR / "favicon.ico", media_type="image/x-icon")
+    # no-cache: favicons are heuristically cached hard (Spec hit a stale black
+    # square that Cmd+Shift+R did not clear); force revalidation every load.
+    return FileResponse(STATIC_DIR / "favicon.ico", media_type="image/x-icon",
+                        headers={"Cache-Control": "no-cache"})
 
 
 @app.websocket("/ws")
