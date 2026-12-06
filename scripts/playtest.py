@@ -180,8 +180,9 @@ def run(url: str, out: Path) -> int:
               ("stat-loaded", "stat-busy", "stat-wait", "stat-power", "stat-ram", "stat-vram")),
               str(sorted(tiles)))
         check("loaded-model tile has a value", tiles.get("stat-loaded", {}).get("val", "—") not in ("", "—"))
-        check("tiles fixed width (92px; 258 for model)",
-              all(t["w"] == (258 if t["id"] == "stat-loaded" else 92) for t in base["tiles"]),
+        expected_w = {"stat-loaded": 258, "proxy-endpoint": 172}
+        check("tiles fixed width (92px; 258 model, 172 proxy chip)",
+              all(t["w"] == expected_w.get(t["id"], 92) for t in base["tiles"]),
               str([(t["id"], t["w"]) for t in base["tiles"]]))
 
         # PHASE 2 — every tab opens; the four charts must have real painted

@@ -11,6 +11,60 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **[2026-12-05 batch] Load/unload "never fail" audit** — every A→B path
+  walked and grounded in llama-swap v270 source (`internal/router/base.go`
+  Unload): an unload funnels through the run loop and stops a loading
+  process, but it also **drops queued waiters with an error** — so the door
+  must never unload while someone waits. Sticking points fixed: (1)
+  `_cancel_load` now stands down on live demand, a queued waiter, or a fresh
+  intent naming the target — a cancel can no longer shoot down a re-pick
+  (the "load button half the time" bug); (2) the cancelled request's own
+  intent is cleared so idle backstops stop resurrecting a model whose caller
+  left; (3) swap-to.sh retries the probe once before failing and cancels an
+  orphan load-in-flight when nobody else wants it; (4) console Unload is
+  refused only when requests FOR THAT MODEL are inflight (was: any stream
+  anywhere), with force=true as the emergency exit. Cancel-during-load
+  semantics already matched Spec's rule (cancel before first byte → unload;
+  prefill/generation started → hysteresis); now pinned by 9 new door checks
+  (130/130) — commit `5b72e2b`, console live 00:54, door staged for Spec's
+  restart.
+- **[2026-12-05 batch] keep-warm backstop was 401-DEAD** (root cause of
+  unloaded models resurrecting): the deployed `keep-default-warm.sh` carried
+  masked `Bearer ***` literals in both its /running probe and its warm curl
+  (verified: real key→200, masked→401). Rewritten with the key derived from
+  config.yaml plus a manual-suppression gate (model-lock or a manual-mode
+  `suppress_backstops_until` stands it down); console Unload writes a 24 h
+  suppression so an explicit Unload holds the slot empty. Commit `5b72e2b`;
+  live immediately (timers read the script per-run).
+- **[2026-12-05 batch] Status rename + colors** — model table now says
+  loading/prefill/generating/loaded/unloaded/disabled (retired "processing
+  prompt", "working", "ready", "parked"); disabled=red, unloaded=yellow,
+  all others green, same badge style. Pinned by contract tests — `5b72e2b`,
+  live.
+- **[2026-12-05 batch] Smaller queue cards** — planned to a 320×52 card in a
+  72px strip: name ellipsised at ~160px, status span fixed at 132px, one
+  10px meta line (was 360×70/88px). Playtest re-pinned and passing —
+  `5b72e2b`, live.
+- **[2026-12-05 batch] Terminal follow** — the old only-if-already-at-bottom
+  gate is gone; follow now pins BOTH the log box and the main pane scroller
+  to the bottom every poll — `5b72e2b`, live.
+- **[2026-12-05 batch] Queued requests always visible** — the door now
+  publishes `held_requests` (model, phase, wait, est. tokens) for requests
+  parked in the hysteresis hold or waiting on an engine-down fail-open, and
+  the queue strip renders them as cards; the stat-wait tile counts them.
+  Was invisible whenever the model wasn't loaded. `5b72e2b`; live after the
+  door restart.
+- **[2026-12-05 batch] Load time honest** — counted from the `systemctl
+  start` call through unit-active UNTIL the engine reports READY in
+  llama-swap /running (first prefill), instead of stopping at unit-active
+  ("a few seconds" while weights were still streaming). Legacy callers
+  unaffected; pinned by a new engine-metrics test — `5b72e2b`, live.
+- **[2026-12-05 batch] Favicon left of the title** — brand is now
+  `<img>` + GLAISS wordmark — `5b72e2b`, live.
+- **[2026-12-05 batch] Top bar: proxy IP:port chip** — a 172px tile left of
+  the busy tile shows the DOOR's LAN address (single-proxy rule; the console
+  never proxies), click copies the OpenAI base URL `http://<ip>:8080/v1`;
+  verified live at `192.168.4.164:8080`. `5b72e2b`, live.
 - **[2026-12-03] slot-watchdog `parked()` counted nothing** — read the wrong
   `ss` columns (addresses instead of queue sizes) and swallowed the parse error
   in a bare except, so every count was 0. Fixed in `deaa48f`; live via the
