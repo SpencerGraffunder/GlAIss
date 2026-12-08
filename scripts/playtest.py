@@ -85,6 +85,41 @@ SYNTH_JS = """
 })();
 """
 
+# Spec 2026-12-08 contract: while llama-swap boots a model, the FIRST request
+# naming it reads 'loading model'; only requests BEHIND it say 'queued'.
+# Synthetic because triggering a real cold swap for a probe would evict the
+# serving model — the render path is still the page's own.
+LOADING_JS = """
+(() => {
+  try {
+    const L = 'Playtest Model L';
+    const m = { active: L, loaded_model: null, current_loaded_model: null,
+      inflight: 2,
+      inflight_requests: [
+        { model: L, since_s: 55, waited_s: 3, prompt_tokens_est: 8000, req_id: 'l1' },
+        { model: L, since_s: 20, waited_s: 1, prompt_tokens_est: 400,  req_id: 'l2' }],
+      llama_swap_running: { running: [ { model: L, state: 'booting' } ] },
+      waiting: [], held_requests: [] };
+    state.data = Object.assign({}, state.data, {
+      system: Object.assign({}, (state.data || {}).system,
+        { engine_live_state: null, engine_live_running: null }),
+      model: m,
+      collectors: Object.assign({}, (state.data || {}).collectors,
+        { engine: { ok: false } }) });
+    state.live = null;
+    renderQueue(m);
+    const mine = [...document.querySelectorAll('#queue-boxes .qbox')]
+      .filter(b => b.textContent.includes(L));
+    document.documentElement.dataset.ptLoading = JSON.stringify({
+      st: mine.map(b => (b.querySelector('.a .st') || {}).textContent || ''),
+      cls: mine.map(b => b.className),
+      wait: mine.map(b => (b.querySelector('.m') || {}).textContent || '') });
+  } catch (e) {
+    document.documentElement.dataset.ptLoading = JSON.stringify({ error: String(e) });
+  }
+})();
+"""
+
 # 2026-12-04 UI-bug contracts, executed against the REAL page functions.
 CONTRACT_JS = """
 (() => {
@@ -243,6 +278,28 @@ def run(url: str, out: Path) -> int:
                   str([c["m_text"] for c in rest]))
             check("no request numbers or ids on cards",
                   not any(("request" in c["m_text"]) or ("id " in c["m_text"]) for c in all_cards))
+        # PHASE 4a — the 2026-12-08 loading contract: llama-swap 'booting'
+        # a model, the head request says 'loading model', the one behind it
+        # says 'queued'. Driven through the page's own render path.
+        page.add_script_tag(content=LOADING_JS)
+        loading = read_bridge(page, "ptLoading")
+        page.screenshot(path=str(out / "04a-desktop-loading-cards.png"))
+        if loading.get("error"):
+            check("loading-phase hook", False, loading["error"])
+        else:
+            sts = loading.get("st", [])
+            check("load-waiting head card reads 'loading model'",
+                  len(sts) == 2 and sts[0] == "loading model", str(sts))
+            check("request behind the loader reads 'queued'",
+                  len(sts) == 2 and sts[1] == "queued", str(sts))
+            check("loading cards keep the dimmed outline (behind)",
+                  len(loading.get("cls", [])) == 2
+                  and all("behind" in c for c in loading["cls"]),
+                  str(loading.get("cls")))
+            check("loading cards count their wait + estimate",
+                  all(w.startswith("waiting ") and "length ~" in w
+                      for w in loading.get("wait", [])),
+                  str(loading.get("wait")))
         # the real 2 s poll must restore server state; the synthetic model may
         # linger up to DONE_SHOW_S=5 s as a done card, then must be gone.
         # 9 s (not 7): worst case is a full 2 s poll interval before the drop

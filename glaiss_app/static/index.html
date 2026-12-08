@@ -136,7 +136,7 @@
   <div class="stats">
     <div class="stat w-model"><div class="label">loaded model</div><div class="value v-blue" id="stat-loaded">—</div></div>
     <div class="stat"><div class="label" title="Requests the engine is working on or streaming right now.">generating</div><div class="value v-accent" id="stat-busy">0</div></div>
-    <div class="stat"><div class="label" title="Requests the door is holding back from the engine — held for a recent swap or an engine outage, queued behind the running batch, parked for a disabled model, or outside its window.">waiting</div><div class="value" id="stat-wait">0</div></div>
+    <div class="stat"><div class="label" title="Requests the door is holding back from the engine — held for a recent swap or an engine outage, waiting for their model to load, queued behind the running batch, parked for a disabled model, or outside its window.">waiting</div><div class="value" id="stat-wait">0</div></div>
     <div class="stat"><div class="label" title="Estimated wall draw, not a sensor reading — see hover.">wall ~</div><div class="value" id="stat-power">—</div></div>
     <div class="stat"><div class="label">RAM</div><div class="value" id="stat-ram">—</div></div>
     <div class="stat"><div class="label">VRAM</div><div class="value" id="stat-vram">—</div></div>
@@ -255,6 +255,23 @@ function blockedReason(model, m) {
   return 'off demand';
 }
 
+function modelKey(x) {
+  // Names are matched between door requests and llama-swap's /running view,
+  // which are the same catalog strings but may differ in spacing/case.
+  return String(x || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+function bootingModels(m) {
+  // llama-swap lists a model in its /running view with a NOT-ready state
+  // ("booting") WHILE it starts that engine. Requests naming it wait on that
+  // load — Spec 2026-12-08: the first thing in the queue must say
+  // 'loading model', not 'queued'. Empty set = no load is provably running
+  // (engine already up, /running unfetchable, or the load has not started).
+  const run = ((m || {}).llama_swap_running || {}).running || [];
+  const s = new Set();
+  run.forEach(e => { if (e && e.state !== 'ready') s.add(modelKey(e.model)); });
+  return s;
+}
+
 // One truth about what the ENGINE is actually working on, shared by the top
 // bar tiles and the queue cards (Spec 2026-11-25: five door-admitted requests
 // with serving=1 means 1 generating + 4 waiting, NOT 5 generating). The engine
@@ -282,11 +299,15 @@ function engineSplit(m) {
     const run = Number.isFinite(+s.engine_live_running) ? Math.round(+s.engine_live_running) : 1;
     active = Math.min(onLoaded.length, Math.max(1, run));
   }
+  const idx = onLoaded.slice(0, active);
+  // Engine-queued = every admitted request NOT in a serving slot — including
+  // requests whose engine is still loading (the loaded-model group is empty
+  // then, so the old onLoaded-only count read 0 while cards showed waiters).
   return { reqs, loaded, busy,
-           activeIdx: onLoaded.slice(0, active),
+           activeIdx: idx,
            liveTarget: busy && onLoaded.length
              ? (active > 1 ? onLoaded[active - 1] : onLoaded[0]) : -1,
-           engineQueued: Math.max(0, onLoaded.length - active) };
+           engineQueued: Math.max(0, reqs.length - idx.length) };
 }
 
 // ---- 10 Hz live extrapolation (Spec 2026-11-26) ------------------------------
@@ -398,14 +419,33 @@ function activityBoxes(m) {
     const es = engineSplit(m);
     const reqs = es.reqs;
     const activeSet = new Set(es.activeIdx);
+    // Per model, the request the loader/engine will serve FIRST (oldest
+    // admitted; missing since_s = the door's arrival order decides). Spec
+    // 2026-12-08: 'queued' is only ever for requests that are NOT first —
+    // the head of a booting model's queue reads 'loading model', and the
+    // head at an idle-but-ready engine reads 'prefill' as soon as the
+    // engine is known to have taken it.
+    const boot = bootingModels(m);
+    const loadedKey = modelKey(es.loaded);
+    const engineOk = (((state.data || {}).collectors || {}).engine || {}).ok === true;
+    const headIdx = {};
+    reqs.forEach((r, i) => {
+      const k = modelKey(r.model || m.active);
+      const cur = headIdx[k];
+      if (cur === undefined
+          || (+reqs[i].since_s || 0) > (+reqs[cur].since_s || 0)) headIdx[k] = i;
+    });
     reqs.forEach((r, i) => {
       // Cards split by what the ENGINE said (engineSplit): requests in a
-      // serving slot keep the active border; requests waiting their turn for
-      // prompt processing / generation are `queued` with the dimmed green
-      // outline. The engine's live numbers (prefill %, token count) belong to
-      // one slot only — they go on that card and nowhere else.
+      // serving slot keep the active border; requests waiting their turn are
+      // `queued` (behind) or `loading model` (the one the engine is starting
+      // up for) with the dimmed green outline. The engine's live numbers
+      // (prefill %, token count) belong to one slot only — they go on that
+      // card and nowhere else.
       const isActive = activeSet.has(i);
       let status = 'queued', liveTitle = '';
+      const k = modelKey(r.model || m.active);
+      const isHead = headIdx[k] === i;
       if (i === es.liveTarget) {
         // Same extrapolator the 100 ms ticker uses, so the 1 s rebuild never
         // jumps the numbers backwards.
@@ -414,6 +454,12 @@ function activityBoxes(m) {
       } else if (isActive) {
         status = 'processing';
         liveTitle = 'In a serving slot — the engine only reports live numbers for one of them.';
+      } else if (isHead && boot.has(k)) {
+        status = 'loading model';
+        liveTitle = "This model's engine is starting up — its weights are loading. This request is next: it runs the moment the model is ready.";
+      } else if (isHead && es.loaded && k === loadedKey && !es.busy && engineOk) {
+        status = 'prefill';
+        liveTitle = 'The engine has taken this request and is reading its prompt; live numbers appear as soon as the engine reports them.';
       }
       const b = document.createElement('div'); b.className = 'qbox running' + (isActive ? '' : ' behind');
       // Spec 2026-12-01: the card bottom is exactly TWO values — one time and

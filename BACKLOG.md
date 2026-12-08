@@ -9,6 +9,12 @@ flips, with the commit/deploy reference.
 
 - **Top bar: proxy IP:port chip** for pointing harnesses at the door.
 
+## Open (2026-12-08 batch, Spec)
+
+- **Queue card says "queued" while waiting for a model load** — the first
+  thing in the queue should read "loading model" where the status word
+  goes; "queued" only for requests that are NOT first in queue.
+
 ## Fixed
 
 - **[2026-12-05 batch] Load/unload "never fail" audit** — every A→B path

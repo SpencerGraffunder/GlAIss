@@ -214,7 +214,9 @@ def test_running_card_shows_live_prompt_progress_then_generation_count():
     TOP-RIGHT OF THE REQUEST CARD, and cards that have not started prompt
     processing / generation yet must say `queued` with the dimmed green outline
     — only as many cards wear the active accent border as the engine actually
-    runs in parallel (engine_live_running; serving=1 today, so exactly one)."""
+    runs in parallel (engine_live_running; serving=1 today, so exactly one).
+    Superseded in part 2026-12-08: `queued` is only for cards that are NOT
+    first in queue (see test_first_card_says_loading_model_not_queued)."""
     html, js = _html_and_js()
     split = js.split("function engineSplit")[1].split("function anchorLive")[0]
     assert "engine_live_running" in split, \
@@ -248,14 +250,43 @@ def test_running_card_shows_live_prompt_progress_then_generation_count():
     assert "waiting <b>" in waiting_block, "door-queue cards count their wait as 'waiting x' (Spec 2026-12-01)"
 
 
+def test_first_card_says_loading_model_not_queued():
+    """Spec 2026-12-08: a request waiting for its model to load must read
+    `loading model` where the status word goes; `queued` is for requests that
+    are NOT first in queue. The proof that the engine is loading is llama-swap
+    reporting the model in /running with a NON-ready state ('booting') — the
+    snapshot carries that as model.llama_swap_running. The head card at an
+    idle-but-ready engine reads `prefill` (no numbers until the engine
+    reports them)."""
+    html, js = _html_and_js()
+    assert "function bootingModels" in js and "llama_swap_running" in js, \
+        "the loading signal comes from llama-swap /running's non-ready state"
+    block = js.split("function activityBoxes")[1].split("function renderQueue")[0]
+    assert "'loading model'" in block, "the load-waiting head card says 'loading model'"
+    assert "headIdx" in block and "isHead" in block, \
+        "head-of-queue is COMPUTED per model (oldest admitted), never assumed"
+    assert "boot.has(k)" in block and "headIdx[k] === i" in block, \
+        "the loading label is gated on the head of that model's queue"
+    assert "'prefill'" in block and "engineOk" in block, \
+        "the head at an idle-but-ready engine says prefill, and only while " \
+        "the engine's live block is readable (collectors.engine.ok)"
+    assert block.index("boot.has(k)") < block.index("k === loadedKey"), \
+        "an engine load outranks the idle-engine prefill label"
+
+
 def test_top_bar_counts_engine_state_not_door_admission():
     """Spec 2026-11-25: five door-admitted requests with serving=1 must read
-    'generating 1 / waiting 4', not 'generating 5 / waiting 0'."""
+    'generating 1 / waiting 4', not 'generating 5 / waiting 0'.
+    Spec 2026-12-08: engine-queued also counts requests whose engine is still
+    loading — the old onLoaded-only math read 0 while their cards waited."""
     html, js = _html_and_js()
     assert "$('stat-busy').textContent = es.activeIdx.length;" in js, \
         "generating tile = requests in an engine serving slot"
     assert "$('stat-wait').textContent = (m.waiting || []).length + (m.held_requests || []).length + es.engineQueued;" in js, \
         "waiting tile = door-held (swap parks + engine-down waits) PLUS admitted-but-engine-queued"
+    split = js.split("function engineSplit")[1].split("function anchorLive")[0]
+    assert "reqs.length - idx.length" in split, \
+        "engine-queued = every admitted request without a slot, load-waiters included"
 
 
 def test_ram_and_vram_tiles_show_used_over_total():
