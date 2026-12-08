@@ -626,6 +626,11 @@ function modelRowStatus(x, d) {
     if (job.action==='load') return badge('loading','loaded');
     return badge(job.action,'');
   }
+  // llama-swap lists a model in /running with a NON-ready state while it is
+  // starting that engine (weights streaming). A row for a booting model is
+  // LOADING — not 'generating', which claimed a prefillable engine (Spec
+  // 2026-12-08: the row lied while Qwen's weights were still coming up).
+  if (bootingModels((d||{}).model).has(modelKey(x.name))) return badge('loading','loaded');
   if (x.loaded) {
     const s=d.system||{}, m=d.model||{};
     const working = (m.active===x.name || !m.active) && (m.inflight||0)>0;

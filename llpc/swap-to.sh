@@ -50,7 +50,23 @@ if [ -n "$FORCE" ]; then
 fi
 WAITROOM="${WAITROOM_URL:-http://127.0.0.1:8080}"
 INTENT_FILE="${INTENT_FILE:-/home/graffunder/llama-swap/waitroom-intent}"
-KEY="${LLAMA_SWAP_KEY:-$(grep -o 'strata-[A-Za-z0-9]*' /home/graffunder/llama-swap/config.yaml | head -1)}"
+# KEY: the llama-swap client key. NOT a grep for 'strata-*' tokens — the
+# apiKeys were rotated into long hyphen-hex forms and that pattern now
+# returns a 12-char prefix off a comment (401s; Spec's Load clicks died
+# 2026-12-08). Read the FIRST entry under the config's apiKeys: list, the
+# same source the console's collectors use.
+KEY="${LLAMA_SWAP_KEY:-}"
+if [ -z "$KEY" ]; then
+  KEY="$(awk '
+    /^[[:space:]]*apiKeys:([[:space:]]*)?$/ {f=1; next}
+    f && /^[[:space:]]*-?[[:space:]]*$/ {next}
+    f && /^[[:space:]]*-/ { sub(/^[[:space:]]*-[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }
+    f { exit }' /home/graffunder/llama-swap/config.yaml)"
+fi
+if [ -z "$KEY" ]; then
+  echo "FATAL: could not derive the llama-swap API key from config.yaml (apiKeys: list)" >&2
+  exit 2
+fi
 
 python3 - "$TARGET" "$STALE" "$INTENT_FILE" <<'EOF'
 import json, sys, time

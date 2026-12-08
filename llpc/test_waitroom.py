@@ -987,6 +987,66 @@ async def t_held_requests_visible_in_state():
            "held: a departed request leaves the list")
 
 
+async def t_manual_swap_immediate_handoff():
+    """Spec 2026-12-08: an operator switch (console Load / swap-to probe, the
+    entry marked manual) takes the slot the MOMENT the old model's streams
+    drain — the quantum and idle-switch timers never gate an explicit switch.
+    A live stream is still never cut."""
+    q0, i0 = W.QUANTUM_S, W.IDLE_SWITCH_S
+    W.QUANTUM_S, W.IDLE_SWITCH_S = 1000.0, 500.0
+    try:
+        arb = W.Arbiter()
+        a = await arb.acquire(FLASH, 1.0)
+        arb.release(a)                          # drained; timers would now hold ~1000s
+        b = await arb.acquire(DS, 1.0, manual=True)
+        ck(b["admitted"] and arb.active == DS,
+           "manual: an operator switch hops the drained slot immediately")
+        arb.release(b)
+        s = await arb.acquire(DS, 1.0)          # a stream is running on DS
+        task = asyncio.create_task(arb.acquire(FLASH, 1.0, manual=True))
+        await asyncio.sleep(0.2)
+        ck(not task.done(),
+           "manual: a live stream is never cut — the hop waits for it to drain")
+        arb.release(s)
+        m = await asyncio.wait_for(task, 0.5)
+        ck(m["admitted"] and arb.active == FLASH,
+           "manual: the hop lands the moment the stream ends")
+        arb.release(m)
+        try:
+            c = await arb.acquire(DS, 0.4)      # normal traffic is still gated
+            admitted = c["admitted"]
+        except W.QueueTimeout:
+            admitted = False
+        ck(not admitted,
+           "manual: without the flag the quantum/idle wait still applies")
+    finally:
+        W.QUANTUM_S, W.IDLE_SWITCH_S = q0, i0
+
+
+async def t_manual_swap_intent_detection():
+    """A manual handoff fires only for the model of a JUST-written swap
+    intent (fresh within MANUAL_SWAP_IMMEDIATE_S, aliases resolved)."""
+    fd, path = tempfile.mkstemp(prefix=".t-manual-intent-")
+    os.close(fd)
+    old = W.INTENT_FILE
+    W.INTENT_FILE = path
+    try:
+        def put(model, age_s):
+            with open(path, "w") as f:
+                json.dump({"model": model, "at": time.time() - age_s}, f)
+        put(DS, 5)
+        ck(W.manual_swap_target(DS), "manual-intent: a fresh intent names its operator target")
+        ck(not W.manual_swap_target(FLASH), "manual-intent: only the intent model qualifies")
+        put(DS, 200)
+        ck(not W.manual_swap_target(DS), "manual-intent: a stale intent grants no override")
+        put("ds-alias", 5)
+        ck(W.manual_swap_target(DS, lambda x: DS if x == "ds-alias" else x),
+           "manual-intent: an alias intent resolves like the door resolves names")
+    finally:
+        W.INTENT_FILE = old
+        os.unlink(path)
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
 
 

@@ -137,6 +137,11 @@ INTENT_FILE = os.environ.get(
 INTENT_TTL_S = float(os.environ.get("WAITROOM_INTENT_TTL_S", "43200"))
 CONTEXT_LEN = int(os.environ.get("WAITROOM_CONTEXT", "262144"))
 SWAP_HOLD_S = float(os.environ.get("WAITROOM_SWAP_HOLD_S", "600"))
+# A request naming the model of a JUST-written intent (swap-to.sh writes the
+# intent seconds before its probe) is an OPERATOR switch: the arbiter hands
+# the slot over as soon as the old model's streams drain, without waiting out
+# the quantum or the idle-switch timers. Live streams are still never killed.
+MANUAL_SWAP_IMMEDIATE_S = float(os.environ.get("WAITROOM_MANUAL_SWAP_S", "90"))
 QUANTUM_S = float(os.environ.get("WAITROOM_QUANTUM_S", "120"))
 QUANTUM_N = int(os.environ.get("WAITROOM_QUANTUM_N", "8"))
 IDLE_SWITCH_S = float(os.environ.get("WAITROOM_IDLE_SWITCH_S", "30"))
@@ -429,11 +434,36 @@ def read_intent():
         if not isinstance(m, str) or not m:
             return None
         out = {"model": m}
+        try:
+            out["at"] = float(d.get("at", 0))
+        except (TypeError, ValueError):
+            out["at"] = 0.0
         if isinstance(d.get("stale_label"), str) and d["stale_label"]:
             out["stale_label"] = d["stale_label"]
         return out
     except Exception:
         return None
+
+
+def manual_swap_target(model, resolve=lambda x: x) -> bool:
+    """True when `model` is the target of a JUST-written swap intent — an
+    operator switch (console Load / swap-to.sh writes the intent seconds
+    before its probe). Such a request gets an immediate arbiter handoff
+    once the current model's streams drain; freshness bounds the override
+    to real switch attempts, not to any traffic naming the intent model."""
+    if not model:
+        return False
+    intent = read_intent()
+    if not intent:
+        return False
+    try:
+        age = time.time() - float(intent.get("at", 0))
+    except (TypeError, ValueError):
+        return False
+    if not 0 <= age <= MANUAL_SWAP_IMMEDIATE_S:
+        return False
+    im = intent.get("model") or ""
+    return bool(im) and resolve(im) == model
 
 
 def write_intent(model, stale_label=None) -> None:
@@ -820,10 +850,16 @@ class Arbiter:
                     self._admit(e)
                 continue
             # Hand the slot to another model only when no stream is running.
+            # An OPERATOR switch (fresh-intent request, entry["manual"]) does
+            # NOT wait out the quantum or the idle timer — it hops the moment
+            # the old model's streams drain (Spec 2026-12-08: a console Load
+            # must switch now, not minutes later).
+            manual = any(e.get("manual") and e["model"] != self.active
+                         for e in self._q)
             idle_long = (self.inflight == 0 and self.idle_since
                          and now - self.idle_since >= IDLE_SWITCH_S)
             if (self.inflight == 0 and self._others_waiting()
-                    and (self._expired(now) or idle_long)):
+                    and (manual or self._expired(now) or idle_long)):
                 self.active = None
                 continue
             return
@@ -865,17 +901,22 @@ class Arbiter:
         self._arm()
 
     # -- admission ----------------------------------------------------
-    async def acquire(self, model, timeout, pchars=None, ptok=None, mtok=None):
+    async def acquire(self, model, timeout, pchars=None, ptok=None, mtok=None,
+                      manual=False):
         """Wait for the slot. Returns the entry; raises QueueTimeout.
         Cancellation-safe: a client that goes away mid-wait removes itself
         (or gives the slot straight back if it was admitted in the moment
         of the cancel) so the FIFO never carries a ghost.
         pchars/ptok: display-only prompt-size estimate for the queue boxes.
         mtok: the caller's max_tokens, so a card can cap its generated-token
-        counter the same way Strata's live block does."""
+        counter the same way Strata's live block does.
+        manual: True for a fresh-intent operator switch — the arbiter hands
+        the slot over as soon as streams drain, skipping quantum/idle waits."""
         entry = {"model": model, "ev": asyncio.Event(), "at": time.monotonic(),
-                 "seq": self._seq, "admitted": False,
+                 "seq": self._seq, "admitted": False, "manual": False,
                  "pchars": pchars, "ptok": ptok, "mtok": mtok}
+        if manual:
+            entry["manual"] = True
         self._seq += 1
         self._q.append(entry)
         emit_glaiss_event("queue_arrive", model=model, req_id=entry["seq"])
@@ -1494,6 +1535,9 @@ async def handle(req: web.Request) -> web.StreamResponse:
             armed = {"at": None}               # hold this request armed (cancel resets it)
             last_before = read_lastmodel()     # last-used restore point for a cancel
             tcanon = st.resolve(target) or target
+            # Operator-switch flag: names the model of a just-written swap
+            # intent (swap-to.sh probe / console Load) → immediate handoff.
+            manual_swap = manual_swap_target(tcanon, st.resolve)
 
             async def _slot_and_forward():
                 entry = None
@@ -1502,7 +1546,8 @@ async def handle(req: web.Request) -> web.StreamResponse:
                         try:
                             entry = await arb.acquire(target, WAIT_S,
                                                       *prompt_size(fwd_body or body),
-                                                      request_max_tokens(fwd_body))
+                                                      request_max_tokens(fwd_body),
+                                                      manual=manual_swap)
                         except QueueTimeout as e:
                             log.info("queue timeout: %s", e)
                             return web.json_response(

@@ -158,6 +158,18 @@ CONTRACT_JS = """
     const hasB = [...sel.options].some(o => o.value === 'bbb.service');
     R.drop_ok = hasA && hasB && sel.value === 'aaa.service';
     R.drop = { hasA: hasA, hasB: hasB, keep: sel.value };
+    // (4) The model row must read 'loading' while llama-swap is still
+    // starting that engine (Spec 2026-12-08: it lied 'generating' while
+    // Qwen's weights streamed), and 'generating' once /running says ready.
+    const jobsBak = state.jobs; state.jobs = [];
+    const rowFor = (rs) => modelRowStatus({ name: 'Playtest Load M', loaded: true },
+      { system: {}, model: { active: 'Playtest Load M', inflight: 1,
+        llama_swap_running: { running: [{ model: 'Playtest Load M', state: rs }] } } });
+    R.bootrow = rowFor('booting'); R.readyrow = rowFor('ready');
+    state.jobs = jobsBak;
+    R.rowload_ok = /loading/.test(R.bootrow) && !/generating|prefill/.test(R.bootrow)
+                && /generating/.test(R.readyrow);
+    R.rowload = { booting: R.bootrow, ready: R.readyrow };
     state.logUnitSig = null;           // next real poll rebuilds from real rows
   } catch (e) { R.error = String(e); }
   document.documentElement.dataset.ptContract = JSON.stringify(R);
@@ -322,6 +334,8 @@ def run(url: str, out: Path) -> int:
                   contract.get("pill_ok"), str(contract.get("pill")))
             check("log dropdown learns new services and keeps selection",
                   contract.get("drop_ok"), str(contract.get("drop")))
+            check("model row reads loading while the engine boots, generating once ready",
+                  contract.get("rowload_ok"), str(contract.get("rowload"))[:200])
 
         ctx.close()
 

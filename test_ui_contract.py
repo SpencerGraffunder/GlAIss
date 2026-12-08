@@ -274,6 +274,21 @@ def test_first_card_says_loading_model_not_queued():
         "an engine load outranks the idle-engine prefill label"
 
 
+def test_row_status_says_loading_while_engine_boots():
+    """Spec 2026-12-08: a model row must read `loading` while llama-swap
+    reports its engine NOT-ready in /running — 'generating' claimed a
+    prefillable engine the weights hadn't reached. The readiness gate lives
+    in modelRowStatus BEFORE the loaded/prefill/generating branches."""
+    html, js = _html_and_js()
+    row = js.split("function modelRowStatus")[1].split("function modelSpeedText")[0]
+    assert "bootingModels" in row and "modelKey" in row, \
+        "row status must consult llama-swap /running readiness"
+    assert "badge('loading','loaded')" in row, \
+        "a booting model's row wears the green loading badge"
+    assert row.index("bootingModels") < row.index("badge('generating'"), \
+        "loading outranks generating while the engine is still booting"
+
+
 def test_top_bar_counts_engine_state_not_door_admission():
     """Spec 2026-11-25: five door-admitted requests with serving=1 must read
     'generating 1 / waiting 4', not 'generating 5 / waiting 0'.

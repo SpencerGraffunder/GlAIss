@@ -27,7 +27,19 @@
 set -u
 SWAP=http://127.0.0.1:8090
 DIR=/home/graffunder/llama-swap
-KEY=$(grep -o 'strata-[A-Za-z0-9]*' "$DIR/config.yaml" | head -1)
+# The FIRST entry under the config's apiKeys: list — NOT a 'strata-*' token
+# grep (the 2026-12-08 key rotation into long hyphen-hex forms turned that
+# grep into a 12-char prefix = permanent 401, the same 401-dead failure the
+# masked literal caused on 2026-12-05).
+KEY="$(awk '
+  /^[[:space:]]*apiKeys:([[:space:]]*)?$/ {f=1; next}
+  f && /^[[:space:]]*-?[[:space:]]*$/ {next}
+  f && /^[[:space:]]*-/ { sub(/^[[:space:]]*-[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit }
+  f { exit }' "$DIR/config.yaml")"
+if [ -z "$KEY" ]; then
+  echo "keep-warm: no llama-swap api key found in config.yaml (apiKeys:) — skipping" >&2
+  exit 0
+fi
 STATE_DIR="${LLPC_STATE_DIR:-/home/graffunder/.llama-swap}"
 INTENT_FILE="${WAITROOM_INTENT_FILE:-$DIR/waitroom-intent}"
 INTENT_TTL_S="${WAITROOM_INTENT_TTL_S:-43200}"
