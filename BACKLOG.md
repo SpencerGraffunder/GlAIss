@@ -15,6 +15,31 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **[2026-12-08 batch] Load click during hysteresis is slow to switch** —
+  the swap-to probe parked 170 s behind the arbiter's quantum (120 s) /
+  idle-switch (30 s) handoff timers even though nothing needed the old
+  model. A swap intent that is FRESH (≤ 90 s, `WAITROOM_MANUAL_SWAP_S`) and
+  names the requested model now marks the probe's queue entry `manual`, and
+  the handoff gate fires the moment the old model's streams drain — no
+  timer wait; live streams are still never cut. Commit `6edc452`; door
+  staged (`install.sh waitroom`), live on Spec's restart.
+- **[2026-12-08 batch] swap-to.sh probe 401s** — its key derivation grepped
+  the FIRST `strata-*` token; the 13:04 apiKeys rotation into 39/46-char
+  forms turned that into a 12-char prefix off a comment line → probe and
+  orphan-cleanup ran unauthorized (the console Load job died 16:08).
+  `swap-to.sh` AND `keep-default-warm.sh` (the same stale pattern — the
+  backstop had silently re-died at 13:04) now read the first entry under
+  the config's `apiKeys:` list, the console's source. Live immediately —
+  timers and console jobs read the scripts per-run. Commit `6edc452`.
+- **[2026-12-08 batch] Model row says "generating" while its engine is
+  still loading** — the row derived from door routing + inflight and
+  ignored engine readiness, claiming a prefillable engine while Qwen
+  3.8's weights were still streaming. Rows now consult llama-swap
+  `/running` (already shipped to the page for the queue cards): a model
+  listed NOT-ready reads `loading` until it reports ready. Pinned by
+  `test_row_status_says_loading_while_engine_boots` + a playtest probe.
+  Commit `6edc452`, live with the console redeploy.
+
 - **[2026-12-05 batch] Load/unload "never fail" audit** — every A→B path
   walked and grounded in llama-swap v270 source (`internal/router/base.go`
   Unload): an unload funnels through the run loop and stops a loading
