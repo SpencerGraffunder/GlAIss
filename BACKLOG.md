@@ -11,9 +11,7 @@ flips, with the commit/deploy reference.
 
 ## Open (2026-12-08 batch, Spec)
 
-- **Queue card says "queued" while waiting for a model load** — the first
-  thing in the queue should read "loading model" where the status word
-  goes; "queued" only for requests that are NOT first in queue.
+(none open)
 
 ## Fixed
 
@@ -152,6 +150,20 @@ flips, with the commit/deploy reference.
   phase through generation and misattributed decode time to reading (q4's
   first live task: 514 tokens, `decode_ms` 0). Phase now flips on
   `decoded > 0`. `1b184c4`; suite 77/77; live via `install.sh web`.
+- **[2026-12-08] Queue card said "queued" while its model was still loading** —
+  the card's status word now follows the queue itself: llama-swap reports a
+  model whose engine it is starting in `/running` as NOT-ready (`booting`; the
+  snapshot already carries the view as `model.llama_swap_running`), so the
+  request that model's load is happening FOR reads `loading model`, and
+  `queued` is only ever for requests that are NOT first in queue (head of
+  queue = oldest admitted, computed per model). The head card at a ready-but-
+  idle engine reads `prefill` instead of `queued` — no numbers until the
+  engine reports them, and only claimed while the engine live block is
+  readable. Side fix: the waiting tile now counts admitted requests whose
+  engine is still loading (the old loaded-model-only math read 0 while their
+  cards waited). `bb3870a`; suite 87/87; playtest green incl. the new
+  synthetic-booting phase; live via `install.sh web` (page-only — the door
+  was not touched or restarted).
 
 ## Decisions (no change)
 
