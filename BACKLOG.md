@@ -13,7 +13,20 @@ flips, with the commit/deploy reference.
 
 (none open)
 
+## Open (2026-12-09 batch, Spec)
+
+(none open)
+
 ## Fixed
+
+- **[2026-12-09 batch] Long model names get clipped** — the loaded-model tile
+  and queue cards ellipsised names like `Qwen 3.8 Flash Next Abliterated Q3`;
+  Spec asked for smaller text instead of a cut-off name. `fitSmaller()` now
+  shrinks the font 0.5px at a time until the name fits (floors 8px / 10px; the
+  ellipsis is only the floor guard), and the card status box went
+  content-sized (capped 132px) so the name gets the slack. Verified on the
+  deployed page: a 38-char name rendered fully (scrollWidth == clientWidth,
+  9px). Commit `765df4c`, live with the console redeploy 2026-12-09.
 
 - **[2026-12-08 batch] Load click during hysteresis is slow to switch** —
   the swap-to probe parked 170 s behind the arbiter's quantum (120 s) /
