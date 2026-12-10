@@ -17,7 +17,21 @@ flips, with the commit/deploy reference.
 
 (none open)
 
+## Open (2026-12-10 batch, Spec)
+
 ## Fixed
+
+- **[2026-12-10 batch] GlAIss virtual model** — clients can name `GlAIss` at
+  the door and get whatever text model is loaded when they reach the front of
+  the queue: no swap armed, no intent touched, no cold-box summon, no
+  switch-back; `/v1/models` lists GlAIss first with the minimum catalog
+  context (262144); client thinking words off/low/high/xhigh are consumed and
+  mapped per engine family (off always off, xhigh always the model's max,
+  Qwen 3.8 high→medium, DS medium=62/xhigh→max, GLM off=none) and outrank
+  harness-injected kwargs defaults; console queue cards read `GlAIss` while
+  queued and the physical name once processing. Door suite 163/163, pytest
+  90, playtest green. Commit `d7bbf1f`; console live (redeploy 2026-12-10),
+  door staged (`install.sh waitroom --no-restart`), live on Spec's restart.
 
 - **[2026-12-09 batch] Long model names get clipped** — the loaded-model tile
   and queue cards ellipsised names like `Qwen 3.8 Flash Next Abliterated Q3`;
