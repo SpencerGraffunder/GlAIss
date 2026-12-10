@@ -401,7 +401,8 @@ def test_model_status_colors_disabled_red_unloaded_yellow():
 
 
 def test_cards_are_the_2026_12_05_compact_size():
-    """Spec 2026-12-05: cards shrunk to 320x52 (status span 132px, one meta
+    """Spec 2026-12-05: cards shrunk to 320x52 (status span capped at 132px
+    — content-sized since 2026-12-09 so long names get the slack — one meta
     line), the strip follows at 72px. Pinned so a stray edit cannot grow them
     back silently."""
     html, _ = _html_and_js()
@@ -409,10 +410,25 @@ def test_cards_are_the_2026_12_05_compact_size():
     assert box and "width:320px" in box.group(1) and "height:52px" in box.group(1), \
         "cards are 320x52"
     st = re.search(r"\.qbox \.st\{([^}]*)\}", html)
-    assert st and "flex:0 0 132px" in st.group(1), "status span keeps its fixed 132px"
+    assert st and "max-width:132px" in st.group(1) and "flex:0 0 132px" not in st.group(1), \
+        "status span is content-sized up to 132px (name gets the slack)"
     m = re.search(r"\.qbox \.m\{([^}]*)\}", html)
     assert m and "font-size:10px" in m.group(1) and "max-height:14px" in m.group(1), \
         "the meta line is the single 10px line"
+
+
+def test_long_model_names_shrink_instead_of_clipping():
+    """Spec 2026-12-09: a long model name must SHRINK to fit, not clip —
+    fitSmaller drives the card names and the loaded-model tile; the CSS
+    ellipsis survives only as the size-floor guard."""
+    html, js = _html_and_js()
+    assert "function fitSmaller" in js, "the shrink-to-fit helper exists"
+    assert "fitSmaller(x.querySelector('.a b')" in js, \
+        "queue-card names shrink to fit"
+    assert "fitSmaller($('stat-loaded')" in js, \
+        "the loaded-model tile shrinks long names to fit"
+    assert "text-overflow:ellipsis" in html, \
+        "ellipsis stays as the last-resort guard at the size floor"
 
 
 def test_brand_carries_the_favicon_left_of_the_title():

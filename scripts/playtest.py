@@ -61,7 +61,7 @@ SYNTH_JS = """
         { model: 'Playtest Model A', since_s: 42, waited_s: 3, prompt_tokens_est: 11000, req_id: 'p1' },
         { model: 'Playtest Model A', since_s: 12, waited_s: 1, prompt_tokens_est: 2500,  req_id: 'p2' }],
       waiting: [ { model: 'Playtest Model B', waited_s: 27, prompt_tokens_est: 900, blocked: false },
-                 { model: 'Playtest Model C', waited_s: 5, prompt_tokens_est: 120, blocked: true } ] };
+                 { model: 'Playtest Model Ccissimax Abliterated Q3', waited_s: 5, prompt_tokens_est: 120, blocked: true } ] };
     state.data = Object.assign({}, state.data, {
       system: Object.assign({}, (state.data || {}).system, {
         engine_live_state: 'generating', engine_live_running: 1,
@@ -77,6 +77,10 @@ SYNTH_JS = """
         w: Math.round(b.getBoundingClientRect().width),
         h: Math.round(b.getBoundingClientRect().height),
         st_w: Math.round(b.querySelector('.a .st').getBoundingClientRect().width),
+        nm_t: b.querySelector('.a b').textContent,
+        nm_sw: Math.round(b.querySelector('.a b').scrollWidth),
+        nm_cw: Math.round(b.querySelector('.a b').clientWidth),
+        nm_fs: getComputedStyle(b.querySelector('.a b')).fontSize,
         m_spans: b.querySelectorAll('.m > span').length,
         m_text: b.querySelector('.m').textContent })) });
   } catch (e) {
@@ -277,6 +281,12 @@ def run(url: str, out: Path) -> int:
                   str([c["cls"] for c in all_cards]))
             check("cards fixed 320x52", all(c["w"] == 320 and c["h"] == 52 for c in all_cards),
                   str([(c["w"], c["h"]) for c in all_cards]))
+            longs = [c for c in all_cards if "Abliterated" in c.get("nm_t", "")]
+            check("long model names shrink to fit, never clip",
+                  len(longs) == 1 and all(
+                      c["nm_sw"] <= c["nm_cw"] + 1 and float(c["nm_fs"].rstrip("px")) <= 12
+                      for c in longs),
+                  str([[c["nm_t"], c["nm_sw"], c["nm_cw"], c["nm_fs"]] for c in longs])[:220])
             check("card bottom is exactly 2 values (done cards: 1)",
                   all(c["m_spans"] == (1 if "done" in c["cls"] else 2) for c in all_cards),
                   str([(c["cls"], c["m_spans"]) for c in all_cards]))

@@ -60,9 +60,10 @@
   .qbox.running{border-color:var(--accent)}.qbox.running.behind{border-color:rgba(66,211,163,.38);background:#182019}.qbox.queued{border-color:rgba(66,211,163,.38);background:#182019}.qbox.done{opacity:.6;border-color:#2f3a44}.qbox.blocked{border-color:var(--warn);opacity:.75}
   .qbox .a{display:flex;gap:8px;align-items:center}
   .qbox .a b{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
-  /* Status lives in a fixed-width box: "generating · 447 tokens" grows and
-     shrinks its number inside the box, and the label beside it never moves. */
-  .qbox .st{flex:0 0 132px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+  /* The status box sizes to its word and never exceeds 132px, so a long model
+     name gets the slack instead of an ellipsis (Spec 2026-12-09); the name
+     itself shrinks its font to fit (fitSmaller) before anything clips. */
+  .qbox .st{flex:0 0 auto;max-width:132px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
   .qbox .m{font-size:10px;color:var(--dim);display:flex;gap:10px;flex-wrap:nowrap;align-content:flex-start;margin-top:3px;max-height:14px;overflow:hidden}.qbox b{color:var(--text)}
   .qbox .live{color:var(--accent);font-weight:700}
   #queue-hint{color:var(--dim);font-size:11px;font-style:italic}
@@ -516,11 +517,25 @@ function renderQueue(m) {
   const boxes = activityBoxes(m);
   const host = $('queue-boxes');
   host.innerHTML=''; boxes.forEach(x=>host.appendChild(x));
+  boxes.forEach(x=>fitSmaller(x.querySelector('.a b'), 8));
   $('queue-hint').style.display = boxes.length ? 'none' : '';
 }
 setInterval(() => { if (state.data) renderQueue(state.data.model || {}); }, 1000);
 
 function badge(x,cls,text){ return `<span class="badge ${cls}">${esc(text??x)}</span>`; }
+
+function fitSmaller(el, minPx) {
+  // Spec 2026-12-09: a long model name SHRINKS instead of clipping — drop the
+  // font 0.5px at a time until the text fits; the CSS ellipsis stays only as
+  // the guard for what no floor (minPx) can fit.
+  if (!el) return;
+  el.style.fontSize = '';                       // re-measure from the stylesheet size
+  let size = parseFloat(getComputedStyle(el).fontSize) || 12;
+  while (size > minPx && el.scrollWidth > el.clientWidth + 1) {
+    size -= 0.5;
+    el.style.fontSize = size + 'px';
+  }
+}
 
 function updateOffline() {
   const el = $('offline');
@@ -558,6 +573,7 @@ function renderMonitor(d) {
     && j.model === (m.current_loaded_model||m.loaded_model));
   $('stat-loaded').textContent = unloadJob ? `unloading ${unloadJob.model}`
     : (m.current_loaded_model||m.loaded_model||'none');
+  fitSmaller($('stat-loaded'), 10);
   // Two DISTINCT tiles driven by ENGINE state, not door admission (Spec
   // 2026-11-25): generating = requests in an engine serving slot; waiting =
   // door-held requests PLUS the ones admitted but queued behind the active
