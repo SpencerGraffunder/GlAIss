@@ -495,7 +495,9 @@ function activityBoxes(m) {
     const b = document.createElement('div');
     b.className = 'qbox ' + (w.blocked ? 'blocked' : 'queued');
     const reason = w.blocked ? blockedReason(w.model, m) : 'waiting';
-    b.innerHTML = `<div class="a"><b>${esc(w.model)}</b><span class="small st" title="${w.blocked ? 'This model cannot load right now (its On demand switch is off or the clock is outside its enabled window). The request waits here and runs on its own the moment the model is allowed again.' : ''}">${esc(reason)}</span></div>`
+    const vtip = w.virtual ? 'GlAIss rides whichever model is loaded when it reaches the front of the queue — it never triggers a switch.' : '';
+    const btip = 'This model cannot load right now (its On demand switch is off or the clock is outside its enabled window). The request waits here and runs on its own the moment the model is allowed again.';
+    b.innerHTML = `<div class="a"><b>${esc(w.virtual || w.model)}</b><span class="small st" title="${esc(w.blocked ? btip : vtip)}">${esc(reason)}</span></div>`
       + `<div class="m"><span>waiting <b>${fmt(w.waited_s,'s')}</b></span>${promptSpan(null, w.prompt_tokens_est)}</div>`;
     boxes.push(b);
   });

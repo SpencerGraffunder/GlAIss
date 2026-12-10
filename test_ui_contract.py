@@ -431,6 +431,16 @@ def test_long_model_names_shrink_instead_of_clipping():
         "ellipsis stays as the last-resort guard at the size floor"
 
 
+def test_queue_cards_prefer_the_virtual_name():
+    """Spec 2026-12-10: a queued GlAIss request reads GlAIss — the waiting
+    card prefers the snapshot's virtual display name and falls back to the
+    physical model. The physical name stays the arbiter's routing truth and
+    shows once the request is processing."""
+    _, js = _html_and_js()
+    assert "w.virtual || w.model" in js, \
+        "waiting cards show GlAIss, not the physical model it happened to hit"
+
+
 def test_brand_carries_the_favicon_left_of_the_title():
     """Spec 2026-12-05: the icon sits left of the GLAISS title."""
     html, _ = _html_and_js()

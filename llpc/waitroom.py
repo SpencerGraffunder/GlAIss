@@ -136,6 +136,114 @@ INTENT_FILE = os.environ.get(
     "WAITROOM_INTENT_FILE", "/home/graffunder/llama-swap/waitroom-intent")
 INTENT_TTL_S = float(os.environ.get("WAITROOM_INTENT_TTL_S", "43200"))
 CONTEXT_LEN = int(os.environ.get("WAITROOM_CONTEXT", "262144"))
+# --- GlAIss virtual model (Spec 2026-12-10) ------------------------------
+# Clients may name "GlAIss" to ride WHICHEVER text model is loaded when the
+# request reaches the front of the queue: it never arms a swap, never writes
+# the intent, never summons a cold box, and never holds the old model on.
+# Its context is advertised as the MINIMUM across the real catalog (they are
+# all 262144 today). Clients speak the four-level ladder off/low/high/xhigh;
+# the door translates to each engine's real vocabulary below.
+GLAISS_VIRTUAL = "GlAIss"
+GLAISS_VIRTUAL_CASE = "glaiss"
+
+
+def is_glaiss_virtual(name) -> bool:
+    """True when the caller named the GlAIss virtual model (case-insensitive).
+    A REAL catalog model that ever claims the name wins: decide() only treats
+    it as virtual when catalog resolution failed (guard pinned by tests)."""
+    return bool(name) and str(name).strip().casefold() == GLAISS_VIRTUAL_CASE
+
+
+def model_effort_family(name) -> str:
+    """Reasoning-vocabulary family of a catalog model, by canonical name."""
+    n = str(name or "").casefold()
+    if n.startswith("glm"):
+        return "glm"
+    if n.startswith("deepseek"):
+        return "ds"
+    if n.startswith("qwen 4") or "qwen4" in n:
+        return "qwen4"
+    if n.startswith("qwen"):
+        return "qwen38"          # the Flash Next family
+    return ""
+
+
+# client word -> chat_template_kwargs per family (Spec-approved 2026-12-10:
+# off ALWAYS off; xhigh ALWAYS the model's highest tier; Qwen 3.8 has no
+# native 'high' so 'high' rides 'medium'; DeepSeek 'medium' only exists as
+# the number 62; GLM off rides the template word 'none').
+GLAISS_EFFORT_BY_FAMILY = {
+    "qwen38": {
+        "off": {"enable_thinking": False}, "none": {"enable_thinking": False},
+        "false": {"enable_thinking": False},
+        "low": {"reasoning_effort": "low"},
+        "medium": {"reasoning_effort": "medium"},
+        "high": {"reasoning_effort": "medium"},
+        "xhigh": {"reasoning_effort": "xhigh"},
+    },
+    "qwen4": {
+        "off": {"enable_thinking": False}, "none": {"enable_thinking": False},
+        "false": {"enable_thinking": False},
+        "low": {"reasoning_effort": "low"},
+        "medium": {"reasoning_effort": "high"},
+        "high": {"reasoning_effort": "high"},
+        "xhigh": {"reasoning_effort": "xhigh"},
+    },
+    "ds": {
+        "off": {"enable_thinking": False}, "none": {"enable_thinking": False},
+        "false": {"enable_thinking": False},
+        "low": {"reasoning_effort": "low"},
+        "medium": {"reasoning_effort": "62"},
+        "high": {"reasoning_effort": "high"},
+        "xhigh": {"reasoning_effort": "max"},
+    },
+    "glm": {
+        "off": {"reasoning_effort": "none"}, "none": {"reasoning_effort": "none"},
+        "false": {"reasoning_effort": "none"},
+        "low": {"reasoning_effort": "low"},
+        "medium": {"reasoning_effort": "high"},
+        "high": {"reasoning_effort": "high"},
+        "xhigh": {"reasoning_effort": "max"},
+    },
+}
+
+
+def glaiss_rewrite(body: bytes, target: str) -> bytes:
+    """Body for a GlAIss-routed request: model := loaded target, and the
+    client's top-level reasoning_effort word is CONSUMED — translated to the
+    target engine's chat_template_kwargs (unknown words fall to the engine's
+    template default; no word sent = default untouched)."""
+    try:
+        req = json.loads(body.decode("utf-8", "replace"))
+    except Exception:
+        return set_model(body, target)
+    if not isinstance(req, dict):
+        return set_model(body, target)
+    fam = model_effort_family(target)
+    eff = req.get("reasoning_effort")
+    if isinstance(eff, str) and eff.strip():
+        kw = GLAISS_EFFORT_BY_FAMILY.get(fam, {}).get(eff.strip().lower())
+        ctk = req.get("chat_template_kwargs")
+        if not isinstance(ctk, dict):
+            ctk = {}
+        if kw is not None:
+            # The GlAIss word is the client's INTENT: a harness-injected
+            # default chat_template_kwargs.reasoning_effort (Hermes ships
+            # xhigh on every call) must not outrank it. Same-key kwargs from
+            # the client itself still win (update order).
+            ctk.pop("reasoning_effort", None)
+            ctk.pop("enable_thinking", None)
+            ctk.update(kw)
+        # CONSUMED either way: the top-level word is GlAIss vocabulary the
+        # engine has never heard — forwarding it raw lets llama.cpp's server
+        # param parser race the template kwargs.
+        req.pop("reasoning_effort", None)
+        if ctk:
+            req["chat_template_kwargs"] = ctk
+    req["model"] = target
+    return json.dumps(req).encode()
+
+
 SWAP_HOLD_S = float(os.environ.get("WAITROOM_SWAP_HOLD_S", "600"))
 # A request naming the model of a JUST-written intent (swap-to.sh writes the
 # intent seconds before its probe) is an OPERATOR switch: the arbiter hands
@@ -779,7 +887,8 @@ class Arbiter:
             "waiting": [{"model": e["model"],
                          "waited_s": round(now - e["at"], 1),
                          "prompt_tokens_est": e.get("ptok"),
-                         "blocked": not self._allowed(e["model"])}
+                         "virtual": e.get("virtual"),
+                         "blocked": not e.get("virtual") and not self._allowed(e["model"])}
                         for e in self._q],
         }
 
@@ -798,8 +907,13 @@ class Arbiter:
 
     def _blocked_waiting(self):
         """Waiters the operator took off the on-demand path. They hold their
-        place in line for visibility but never hold up anyone else."""
-        return [e for e in self._q if not self._allowed(e["model"])]
+        place in line for visibility but never hold up anyone else. Virtual
+        (GlAIss) waiters are never parked — they ride whatever holds the
+        slot (Spec 2026-12-10)."""
+        return [e for e in self._q if not e.get("virtual") and not self._allowed(e["model"])]
+
+    def _virtual_waiting(self):
+        return any(e.get("virtual") for e in self._q)
 
     def _admit(self, entry):
         self.inflight += 1
@@ -814,10 +928,21 @@ class Arbiter:
     def _pump(self):
         now = time.monotonic()
         for _ in range(1000):          # bounded: each pass admits or switches
+            # A GlAIss waiter rides whoever holds the slot: it re-tags onto
+            # the active model (including after a model switched under it
+            # while queued — it never clings to the old name nor switches
+            # back; Spec 2026-12-10).
+            if self.active:
+                for e in self._q:
+                    if e.get("virtual") and e["model"] != self.active:
+                        e["model"] = self.active
             # A model the operator took out of circulation keeps serving what is
             # already in flight, then gives the slot up; nothing new is admitted
-            # to it while it is off the on-demand path.
-            if self.active and not self._allowed(self.active):
+            # to it while it is off the on-demand path — EXCEPT GlAIss waiters,
+            # which have no opinion about which model runs and must not stall
+            # behind a disabled model that is still loaded (Spec 2026-12-10).
+            if self.active and not self._allowed(self.active) \
+                    and not self._virtual_waiting():
                 if self.inflight:
                     return
                 self.active = None
@@ -825,7 +950,9 @@ class Arbiter:
             if self.active is None:
                 # First waiter still on the on-demand path, not strictly the
                 # head of the queue: a parked model must not block traffic.
-                nxt = next((e for e in self._q if self._allowed(e["model"])), None)
+                # Virtual (GlAIss) waiters are always eligible.
+                nxt = next((e for e in self._q
+                            if e.get("virtual") or self._allowed(e["model"])), None)
                 if nxt is None:
                     return
                 self.active = nxt["model"]
@@ -902,7 +1029,7 @@ class Arbiter:
 
     # -- admission ----------------------------------------------------
     async def acquire(self, model, timeout, pchars=None, ptok=None, mtok=None,
-                      manual=False):
+                      manual=False, virtual=None):
         """Wait for the slot. Returns the entry; raises QueueTimeout.
         Cancellation-safe: a client that goes away mid-wait removes itself
         (or gives the slot straight back if it was admitted in the moment
@@ -911,12 +1038,18 @@ class Arbiter:
         mtok: the caller's max_tokens, so a card can cap its generated-token
         counter the same way Strata's live block does.
         manual: True for a fresh-intent operator switch — the arbiter hands
-        the slot over as soon as streams drain, skipping quantum/idle waits."""
+        the slot over as soon as streams drain, skipping quantum/idle waits.
+        virtual: display name (e.g. "GlAIss") when the caller named the
+        virtual model: it rides whatever holds the slot — never parks for
+        the on-demand gate, never drives a handoff, and re-tags onto the
+        active model the moment the pump runs (Spec 2026-12-10)."""
         entry = {"model": model, "ev": asyncio.Event(), "at": time.monotonic(),
                  "seq": self._seq, "admitted": False, "manual": False,
                  "pchars": pchars, "ptok": ptok, "mtok": mtok}
         if manual:
             entry["manual"] = True
+        if virtual:
+            entry["virtual"] = virtual
         self._seq += 1
         self._q.append(entry)
         emit_glaiss_event("queue_arrive", model=model, req_id=entry["seq"])
@@ -938,7 +1071,8 @@ class Arbiter:
                 emit_glaiss_event("queue_timeout", model=model, req_id=entry["seq"])
                 raise QueueTimeout(model, time.monotonic() - entry["at"],
                                    self.active,
-                                   blocked=not self._allowed(model))
+                                   blocked=not (entry.get("virtual")
+                                               or self._allowed(model)))
             except asyncio.CancelledError:
                 if entry["admitted"]:
                     self.release(entry)
@@ -1298,6 +1432,13 @@ async def decide(st: SwapState, body: bytes, backend_up_now=False, force=False):
         # releases and its warm re-declares the slot for text).
         emit_glaiss_event("slot_claim_wait", reason="comfy_claimed", requested=m)
         return "wait", body
+    glaiss = is_glaiss_virtual(name) and m is None
+    if glaiss and loaded:
+        # GlAIss virtual model (Spec 2026-12-10): ride the LOADED model —
+        # rewrite the name to it and translate the client's effort word. The
+        # intent file is never touched and no hysteresis hold applies: naming
+        # what is already loaded can never swap anything.
+        return "fwd", glaiss_rewrite(body, loaded)
     if m and loaded and m == loaded:
         # Rides the loaded model; NEVER touches the intent file (2026-11-08
         # incident: a matching probe cleared the intent mid-test).
@@ -1336,7 +1477,8 @@ async def decide(st: SwapState, body: bytes, backend_up_now=False, force=False):
         # (keepalive sees the unit active and blocks; checkEndpoint adopts).
         if m:
             return "fwd", body
-        return "fwd", set_model(body, default_text_name(st))
+        tgt = default_text_name(st)
+        return "fwd", glaiss_rewrite(body, tgt) if glaiss else set_model(body, tgt)
     # empty box
     if not m:
         return "wait", body                # unnamed requests never summon a load
@@ -1355,6 +1497,24 @@ async def decide(st: SwapState, body: bytes, backend_up_now=False, force=False):
     return "fwd", body
 
 
+def _glaiss_virtual_entry(models, st=None):
+    """The virtual GlAIss /v1/models entry (Spec 2026-12-10): always present;
+    its context is the MINIMUM across the models it can ride — clients may
+    rely on the smallest window of the real catalog (262144 today)."""
+    ctxs = [m.get("context_length") for m in models
+            if isinstance(m.get("context_length"), int) and m.get("context_length")]
+    loaded = None
+    if st is not None:
+        try:
+            loaded = bool(st.loaded_text)
+        except Exception:
+            loaded = None
+    return {"id": GLAISS_VIRTUAL, "name": GLAISS_VIRTUAL, "object": "model",
+            "owned_by": "GlAIss door",
+            "context_length": min(ctxs) if ctxs else CONTEXT_LEN,
+            "loaded": loaded}
+
+
 async def serve_catalog(session: ClientSession, st: SwapState, req: web.Request):
     """/v1/models — the FULL text-model catalog (llama-swap's view), immediately.
     Never waits on the backend: a list call must not sit in the waiting room."""
@@ -1366,6 +1526,8 @@ async def serve_catalog(session: ClientSession, st: SwapState, req: web.Request)
                 for m in models:
                     if not m.get("context_length"):
                         m["context_length"] = CONTEXT_LEN
+                if not any(m.get("id") == GLAISS_VIRTUAL for m in models):
+                    models.insert(0, _glaiss_virtual_entry(models, st))
                 return web.json_response({"object": "list", "data": models})
     except Exception as e:
         log.warning("catalog fetch failed: %s", e)
@@ -1374,7 +1536,12 @@ async def serve_catalog(session: ClientSession, st: SwapState, req: web.Request)
         async with session.get(f"{BACKEND}/v1/models",
                                timeout=ClientTimeout(total=5)) as r:
             if r.status == 200:
-                return web.json_response(await r.json())
+                data = await r.json()
+                models = data.get("data", [])
+                if models and not any(m.get("id") == GLAISS_VIRTUAL
+                                      for m in models):
+                    models.insert(0, _glaiss_virtual_entry(models, st))
+                return web.json_response(data)
     except Exception:
         pass
     return web.json_response({"object": "list", "data": []})
@@ -1527,6 +1694,9 @@ async def handle(req: web.Request) -> web.StreamResponse:
             # door never rewrites reasoning_effort (or any other field) per
             # model. Effort vocabulary is the harness's job, the engine's
             # template enforces it (Spec 2026-12-04: pass through as-is).
+            # The single exception is the GlAIss virtual model, whose whole
+            # job is translating the client's effort word for the loaded
+            # engine (Spec 2026-12-10).
             # FAIR SWAP QUEUE: one model in flight at a time, arrival order,
             # batching while the quantum lasts. Queued callers get a real answer
             # or a clear queue_timeout — never llama-swap's 502 after a wait.
@@ -1538,6 +1708,10 @@ async def handle(req: web.Request) -> web.StreamResponse:
             # Operator-switch flag: names the model of a just-written swap
             # intent (swap-to.sh probe / console Load) → immediate handoff.
             manual_swap = manual_swap_target(tcanon, st.resolve)
+            # The queue box shows "GlAIss" while the physical name stays the
+            # arbiter's routing truth (entry["model"]): a virtual waiter rides
+            # whatever holds the slot (Spec 2026-12-10).
+            glaiss_name = GLAISS_VIRTUAL if is_glaiss_virtual(extract_model(body)) else None
 
             async def _slot_and_forward():
                 entry = None
@@ -1547,7 +1721,8 @@ async def handle(req: web.Request) -> web.StreamResponse:
                             entry = await arb.acquire(target, WAIT_S,
                                                       *prompt_size(fwd_body or body),
                                                       request_max_tokens(fwd_body),
-                                                      manual=manual_swap)
+                                                      manual=manual_swap,
+                                                      virtual=glaiss_name)
                         except QueueTimeout as e:
                             log.info("queue timeout: %s", e)
                             return web.json_response(

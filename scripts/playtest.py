@@ -60,7 +60,7 @@ SYNTH_JS = """
       inflight_requests: [
         { model: 'Playtest Model A', since_s: 42, waited_s: 3, prompt_tokens_est: 11000, req_id: 'p1' },
         { model: 'Playtest Model A', since_s: 12, waited_s: 1, prompt_tokens_est: 2500,  req_id: 'p2' }],
-      waiting: [ { model: 'Playtest Model B', waited_s: 27, prompt_tokens_est: 900, blocked: false },
+      waiting: [ { model: 'Playtest Model B', waited_s: 27, prompt_tokens_est: 900, blocked: false, virtual: 'GlAIss' },
                  { model: 'Playtest Model Ccissimax Abliterated Q3', waited_s: 5, prompt_tokens_est: 120, blocked: true } ] };
     state.data = Object.assign({}, state.data, {
       system: Object.assign({}, (state.data || {}).system, {
@@ -298,6 +298,10 @@ def run(url: str, out: Path) -> int:
             check("waiting cards read waiting + estimate, never measured",
                   all("waiting " in c["m_text"] and "length ~" in c["m_text"] for c in rest),
                   str([c["m_text"] for c in rest]))
+            virt = [c for c in cards if c.get("nm_t") == "GlAIss"]
+            check("queued card names the virtual model GlAIss (Spec 2026-12-10)",
+                  len(virt) == 1 and "waiting " in virt[0]["m_text"],
+                  str([c.get("nm_t") for c in cards]))
             check("no request numbers or ids on cards",
                   not any(("request" in c["m_text"]) or ("id " in c["m_text"]) for c in all_cards))
         # PHASE 4a — the 2026-12-08 loading contract: llama-swap 'booting'

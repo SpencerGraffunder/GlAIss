@@ -614,6 +614,146 @@ async def t_queue_timeout_is_clear_503():
         ck(arb.inflight == 0, "queue: slot released after timeout path")
 
 
+async def t_glaiss_rides_loaded():
+    # Spec 2026-12-10: naming "GlAIss" rides the LOADED model. The name is
+    # rewritten, the client's effort word is CONSUMED and translated to the
+    # engine's vocabulary, and the intent file is never touched.
+    async with Harness(running=[FLASH]) as h:
+        s, b = await h.post_json({"model": "GlAIss", "messages": [],
+                                  "reasoning_effort": "xhigh"})
+        ck(s == 200 and b["via"] == "gate", "glaiss: rides through the gatekeeper")
+        ck(b["model"] == FLASH, "glaiss: name rewritten to the loaded model")
+        ck(b["echo"].get("reasoning_effort") is None,
+           "glaiss: client effort word consumed, not forwarded raw")
+        ck(b["echo"].get("chat_template_kwargs", {}).get("reasoning_effort") == "xhigh",
+           "glaiss: xhigh rides Qwen 3.8's top tier via template kwargs")
+        ck(h.intent() is None, "glaiss: intent file untouched")
+        # Hermes shape: extra_body injects chat_template_kwargs.reasoning_effort
+        # on EVERY call — the client's GlAIss word must outrank that default.
+        s, b = await h.post_json({"model": "GlAIss", "messages": [],
+                                  "reasoning_effort": "high",
+                                  "chat_template_kwargs": {"reasoning_effort": "xhigh"}})
+        ck(b["echo"].get("chat_template_kwargs", {}).get("reasoning_effort") == "medium",
+           "glaiss: the GlAIss word outranks an injected harness default")
+        ck(b["echo"].get("reasoning_effort") is None,
+           "glaiss: the consumed word never rides in the body twice")
+
+
+async def t_glaiss_cold_box_waits():
+    async with Harness(running=[], healthy=False, wait_s=0.4) as h:
+        s, _ = await h.post_chat("GlAIss")
+        ck(s == 503, "glaiss: cold box waits — GlAIss never summons a load")
+
+
+async def t_glaiss_effort_map():
+    m = W.GLAISS_EFFORT_BY_FAMILY
+    ck(all(m[f]["off"].get("enable_thinking") is False
+           for f in ("qwen38", "qwen4", "ds")),
+       "glaiss map: off is ALWAYS enable_thinking=false (Qwen/DS families)")
+    ck(m["glm"]["off"]["reasoning_effort"] == "none",
+       "glaiss map: GLM off rides the template word 'none'")
+    ck(m["qwen38"]["high"] == {"reasoning_effort": "medium"},
+       "glaiss map: Qwen 3.8 has no native high — rides medium")
+    ck(m["qwen4"]["high"]["reasoning_effort"] == "high" and
+       m["ds"]["high"]["reasoning_effort"] == "high" and
+       m["glm"]["high"]["reasoning_effort"] == "high",
+       "glaiss map: high rides the native high tier on the other families")
+    ck(m["qwen38"]["xhigh"]["reasoning_effort"] == "xhigh" and
+       m["qwen4"]["xhigh"]["reasoning_effort"] == "xhigh" and
+       m["ds"]["xhigh"]["reasoning_effort"] == "max" and
+       m["glm"]["xhigh"]["reasoning_effort"] == "max",
+       "glaiss map: xhigh is ALWAYS the model's highest tier")
+    ck(m["ds"]["medium"]["reasoning_effort"] == "62",
+       "glaiss map: DeepSeek medium rides the numeric 62")
+    ck(all(W.model_effort_family(n) == f
+           for n, f in (("Qwen 3.8 Flash Next Q4", "qwen38"),
+                        ("Qwen 4.0 35B A3B Q4", "qwen4"),
+                        (DS, "ds"),
+                        ("GLM-5.3 Flash Maya-M", "glm"))),
+       "glaiss map: every catalog model resolves to a family")
+
+
+async def t_glaiss_arbiter_rides_active():
+    # "The request will not hang on to the old model or make it switch back":
+    # a GlAIss waiter is re-tagged onto whatever holds the slot, immediately.
+    arb = W.Arbiter()
+    e_a = await arb.acquire("A", 5.0)
+    v = await asyncio.wait_for(arb.acquire("B", 2.0, virtual="GlAIss"), 1.0)
+    ck(v["model"] == "A" and arb.active == "A",
+       "glaiss arbiter: rode the active model — no switch to the old name")
+    arb.release(v)
+    arb.release(e_a)
+
+
+async def t_glaiss_disabled_still_rides():
+    # A model the operator parked (on-demand off) that is STILL loaded: GlAIss
+    # has no opinion about which model runs, so it keeps riding — it must not
+    # stall behind the on-demand gate meant for name-specific traffic.
+    off = set()
+    arb = W.Arbiter(allowed=lambda m: m not in off)
+    e_a = await arb.acquire("A", 5.0)
+    off.add("A")
+    v = await asyncio.wait_for(arb.acquire("A", 2.0, virtual="GlAIss"), 1.0)
+    ck(v["model"] == "A",
+       "glaiss arbiter: disabled-but-loaded model still rides for GlAIss")
+    arb.release(v)
+    arb.release(e_a)
+
+
+async def t_glaiss_queue_card_shows_virtual():
+    # A GlAIss request rides the busy slot (same-model affinity: never waits
+    # for its own load, never triggers a switch); the processing card shows
+    # the PHYSICAL name. The waiting snapshot still carries the virtual name
+    # for cards of queued virtuals (Spec 2026-12-10).
+    async with Harness(running=[FLASH], quantum=30.0, wait_s=10.0) as h:
+        h.st.gate_delay = 0.4
+        arb = h.client.server.app["arb"]
+        t1 = asyncio.create_task(h.post_chat(FLASH))
+        await asyncio.sleep(0.1)
+        t2 = asyncio.create_task(h.post_json({"model": "GlAIss", "messages": []}))
+        await asyncio.sleep(0.15)
+        infl = arb.snapshot().get("inflight_requests") or []
+        ck(any(e.get("model") == FLASH for e in infl),
+           "glaiss queue: the processing card shows the physical model name")
+        ck(not [e for e in arb.snapshot()["waiting"] if e.get("virtual")],
+           "glaiss queue: GlAIss never sits in the queue behind its own model")
+        (s1, _), (s2, b2) = await asyncio.gather(t1, t2)
+        ck(s1 == 200 and s2 == 200 and b2["model"] == FLASH,
+           "glaiss queue: both served; GlAIss ran on the loaded model, no switch")
+        arb._q.append({"model": "Qwen 4.0 35B A3B Q4", "at": time.monotonic(),
+                       "seq": 9999, "admitted": False, "manual": False,
+                       "pchars": None, "ptok": None, "mtok": None,
+                       "virtual": "GlAIss"})
+        w = [e for e in arb.snapshot()["waiting"]
+             if e["model"] == "Qwen 4.0 35B A3B Q4"]
+        arb._q.pop()
+        ck(len(w) == 1 and w[0]["virtual"] == "GlAIss" and not w[0]["blocked"],
+           "glaiss queue: waiting cards name GlAIss; never parked as blocked")
+
+
+async def t_glaiss_in_catalog():
+    # /v1/models must always list GlAIss, first, with the MIN catalog context.
+    async with Harness(running=[FLASH]) as h:
+        async with h.client.get("/queue") as _r:   # warms the door's state cache
+            pass
+        async with h.client.get("/v1/models") as r:
+            d = await r.json()
+        g = next((m for m in d["data"] if m["id"] == "GlAIss"), None)
+        ck(g is not None and d["data"][0]["id"] == "GlAIss",
+           "glaiss catalog: GlAIss is listed (first)")
+        ck(g["context_length"] == 262144,
+           "glaiss catalog: advertises the minimum catalog context")
+        ck(bool(g["loaded"]), "glaiss catalog: GlAIss reads loaded while a model is up")
+    async with Harness(running=[], healthy=False) as h:
+        async with h.client.get("/queue") as _r:
+            pass
+        async with h.client.get("/v1/models") as r:
+            d = await r.json()
+        g = next((m for m in d["data"] if m["id"] == "GlAIss"), None)
+        ck(g is not None and not g["loaded"],
+           "glaiss catalog: GlAIss reads unloaded on a cold box (but never summons one)")
+
+
 async def t_queue_affinity_same_model_runs_together():
     async with Harness(running=[FLASH], quantum=30.0, wait_s=10.0) as h:
         h.st.gate_delay = 0.4
