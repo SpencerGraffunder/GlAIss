@@ -91,6 +91,40 @@ curl -sf -m 5 "$SWAP/health" -o /dev/null || exit 0           # swap itself down
 RUNNING="$(curl -sf -m 5 -H "Authorization: Bearer $KEY" "$SWAP/running" 2>/dev/null | grep -o '"model"' | wc -l)"
 [ "${RUNNING:-0}" -gt 0 ] && exit 0                          # something is loaded: hands off
 
+# ADOPTION (mpu cutover, 2026-12-13): strata-swift is an always-on unit that
+# loads its model BY ITSELF, so after a reboot llama-swap's current model is nil
+# while its engine is already healthy. The unit gate below read that as "a load
+# is in flight" and stood down forever, and the door then held traffic against
+# its legacy fail-open port until a human clicked Load in the console (mpu's
+# 2026-12-13 boot: the door logged "backend down; holding" for ~2 min, Spec
+# clicked, and only then did :8080 route). Adopt instead: name the model the box
+# WANTS (current-model.sh) in a tiny completion — llama-swap's keepalive sees the
+# unit active and blocks, and checkEndpoint (/health) adopts the live engine,
+# which is exactly what the console button does. Gated on THAT model's own port
+# answering /health, so an in-flight load of a DIFFERENT model is never
+# disturbed (the 2026-11-16 "don't warm Qwen over a DeepSeek load" lesson holds).
+MODEL="$("$DIR/current-model.sh" 2>/dev/null)"
+PORT="$(/usr/bin/python3 -c '
+import sys, yaml
+cfg, want = sys.argv[1], sys.argv[2]
+c = yaml.safe_load(open(cfg)) or {}
+ms = c.get("models") or {}
+items = ms.items() if isinstance(ms, dict) else [(m.get("name"), m) for m in ms if isinstance(m, dict)]
+for name, m in items:
+    if name == want and m.get("proxy"):
+        print(str(m["proxy"]).rstrip("/").rsplit(":", 1)[-1]); break
+' "$DIR/config.yaml" "$MODEL" 2>/dev/null)"
+if [ -n "$MODEL" ] && [ -n "$PORT" ] && curl -sf -m 5 "http://127.0.0.1:${PORT}/health" -o /dev/null; then
+  date +%s > "$STAMP"          # stamp before firing, exactly like the warm path below
+  echo "keep-warm: nothing loaded but $MODEL is healthy on :$PORT — adopting"
+  systemd-run --quiet --collect --unit="keep-warm-adopt-$(date +%s)" \
+    /usr/bin/curl -s -m 3600 \
+    -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+    -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":512}" \
+    "$SWAP/v1/chat/completions" -o /dev/null
+  exit 0
+fi
+
 # Second gate: while ANY catalog model unit is up or coming up, hands off —
 # closing the window where /running is briefly empty but a load is already in
 # flight. Registry-driven: every model, present and future, is covered.
