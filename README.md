@@ -256,7 +256,7 @@ access to `http://<llpc-address>:8899/` still works for local debugging.
 | `GLAISS_ENGINE_METRICS_TIMEOUT` | `4` | seconds for the engine `/metrics` fetch (token speed) |
 | `WAITROOM_URL` | `http://127.0.0.1:8080` | monitor source (the door; not a forwarding target) |
 | `LLAMA_SWAP_URL` | `http://127.0.0.1:8090` | running state and unload API |
-| `LLPC_MODELS_PY` | `~/llama-swap/llpc_models.py` | model registry |
+| `MPU_MODELS_PY` | `~/llama-swap/llpc_models.py` | model registry |
 | `GLAISS_MONITOR_POLL_S` | `2` | collector interval |
 | `GLAISS_DISABLE_MONITOR_TASKS` | off | disable background collectors for tests |
 

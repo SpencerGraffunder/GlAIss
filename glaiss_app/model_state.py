@@ -27,8 +27,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 DEFAULT_HOME = Path("/home/graffunder")
-DEFAULT_SWAP_DIR = Path(os.environ.get("LLPC_SWAP_DIR", DEFAULT_HOME / "llama-swap"))
-DEFAULT_STATE_DIR = Path(os.environ.get("LLPC_STATE_DIR", DEFAULT_HOME / ".llama-swap"))
+DEFAULT_SWAP_DIR = Path(os.environ.get("MPU_SWAP_DIR", DEFAULT_HOME / "llama-swap"))
+DEFAULT_STATE_DIR = Path(os.environ.get("MPU_STATE_DIR", DEFAULT_HOME / ".llama-swap"))
 
 DEFAULT_LOCK_FILE = Path(
     os.environ.get("MODEL_LOCK_FILE", str(DEFAULT_STATE_DIR / "model-lock.json"))

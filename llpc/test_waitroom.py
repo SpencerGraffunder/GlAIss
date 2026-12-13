@@ -211,7 +211,7 @@ class Harness:
                 kind = "image" if name == COMFY else "text"
                 f.write(f'    capabilities: {{in: [text], out: [{kind}]}}\n')
         os.environ.update({
-            "LLPC_MODELS_CONFIG": self.cfg_file,
+            "MPU_MODELS_CONFIG": self.cfg_file,
             "WAITROOM_BACKEND": str(eng.make_url("")).rstrip("/"),
             "WAITROOM_SWAP": swap_url.rstrip("/"),
             "WAITROOM_WAIT_S": str(self.wait_s),

@@ -195,7 +195,7 @@ def cmd_load(args):
         except Exception as exc:
             fail({"code": "media_load_failed", "message": str(exc), "url": url})
     else:
-        cmd = [str(C.LLPC_SWAP_TO), m["name"]]
+        cmd = [str(C.MPU_SWAP_TO), m["name"]]
         if args.force:
             cmd.append("--force")
         rc = subprocess.call(cmd)

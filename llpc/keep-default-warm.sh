@@ -40,7 +40,7 @@ if [ -z "$KEY" ]; then
   echo "keep-warm: no llama-swap api key found in config.yaml (apiKeys:) — skipping" >&2
   exit 0
 fi
-STATE_DIR="${LLPC_STATE_DIR:-/home/graffunder/.llama-swap}"
+STATE_DIR="${MPU_STATE_DIR:-/home/graffunder/.llama-swap}"
 INTENT_FILE="${WAITROOM_INTENT_FILE:-$DIR/waitroom-intent}"
 INTENT_TTL_S="${WAITROOM_INTENT_TTL_S:-43200}"
 LASTSWAP_FILE="${WAITROOM_LASTSWAP_FILE:-$DIR/waitroom-last-swap}"

@@ -10,9 +10,9 @@ Type=simple
 User=graffunder
 WorkingDirectory=/opt/glaiss
 Environment=GLAISS_STATE_DIR=/var/lib/glaiss
-Environment=LLPC_HOME=/home/graffunder
-Environment=LLPC_SWAP_DIR=/home/graffunder/llama-swap
-Environment=LLPC_STATE_DIR=/home/graffunder/.llama-swap
+Environment=MPU_HOME=/home/graffunder
+Environment=MPU_SWAP_DIR=/home/graffunder/llama-swap
+Environment=MPU_STATE_DIR=/home/graffunder/.llama-swap
 Environment=WAITROOM_URL=http://127.0.0.1:8080
 Environment=LLAMA_SWAP_URL=http://127.0.0.1:8090
 ExecStart=/opt/glaiss/.venv/bin/python /opt/glaiss/glaiss.py

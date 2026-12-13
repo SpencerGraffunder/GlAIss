@@ -14,8 +14,8 @@ set -euo pipefail
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 DEST="${DEST:-/opt/glaiss}"
 STATE_DIR="${STATE_DIR:-/var/lib/glaiss}"
-LLPC_HOME="${LLPC_HOME:-/home/graffunder}"
-LLPC_SWAP="${LLPC_SWAP:-${LLPC_HOME}/llama-swap}"
+MPU_HOME="${MPU_HOME:-/home/graffunder}"
+MPU_SWAP="${MPU_SWAP:-${MPU_HOME}/llama-swap}"
 WEB_UNIT="${WEB_UNIT:-/etc/systemd/system/glaiss.service}"
 WAITROOM_UNIT="${WAITROOM_UNIT:-/etc/systemd/system/model-waitroom.service}"
 DO_WEB=0
@@ -71,16 +71,16 @@ install_web() {
 }
 
 install_waitroom() {
-  echo "==> installing llpc waitroom-side code into $LLPC_SWAP"
-  backup="$LLPC_SWAP/.pre-glaiss-$(date +%Y%m%d-%H%M%S)"
+  echo "==> installing llpc waitroom-side code into $MPU_SWAP"
+  backup="$MPU_SWAP/.pre-glaiss-$(date +%Y%m%d-%H%M%S)"
   install -d -o graffunder -g graffunder "$backup"
   for f in waitroom.py current-model.sh slot-watchdog.py swap-to.sh keep-default-warm.sh; do
-    if [[ -e "$LLPC_SWAP/$f" ]]; then
-      install -o graffunder -g graffunder "$LLPC_SWAP/$f" "$backup/$f"
+    if [[ -e "$MPU_SWAP/$f" ]]; then
+      install -o graffunder -g graffunder "$MPU_SWAP/$f" "$backup/$f"
     fi
-    install -o graffunder -g graffunder -m 0755 "$REPO/llpc/$f" "$LLPC_SWAP/$f"
+    install -o graffunder -g graffunder -m 0755 "$REPO/llpc/$f" "$MPU_SWAP/$f"
   done
-  install -o graffunder -g graffunder -m 0644 "$REPO/llpc/model_control.py" "$LLPC_SWAP/model_control.py"
+  install -o graffunder -g graffunder -m 0644 "$REPO/llpc/model_control.py" "$MPU_SWAP/model_control.py"
   install -m 0644 "$REPO/systemd/model-waitroom.service" "$WAITROOM_UNIT"
   systemctl daemon-reload
   systemctl enable model-waitroom.service

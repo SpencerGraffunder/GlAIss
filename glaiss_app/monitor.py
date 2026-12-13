@@ -301,7 +301,7 @@ class ControlManager:
                     raise RuntimeError(str(result))
                 job.detail["media_health"] = result
             else:
-                cmd = [str(C.LLPC_SWAP_TO), catalog_name]
+                cmd = [str(C.MPU_SWAP_TO), catalog_name]
                 if force_kill_generation:
                     cmd.append("--force")
                 rc, out, err = await C.run_cmd(cmd, timeout=3000)
@@ -733,7 +733,7 @@ class Monitor:
             "config": {
                 "waitroom_url": C.WAITROOM_URL,
                 "llama_swap_url": C.LLAMA_SWAP_URL,
-                "registry": str(C.LLPC_MODELS_PY),
+                "registry": str(C.MPU_MODELS_PY),
                 "service_rows": [d for d, _, _ in C.SERVICE_ROWS],
             },
         }

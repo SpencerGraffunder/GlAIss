@@ -32,12 +32,12 @@ from .model_state import (
     read_manual,
 )
 
-LLPC_HOME = Path(os.environ.get("LLPC_HOME", "/home/graffunder"))
-LLPC_SWAP_DIR = Path(os.environ.get("LLPC_SWAP_DIR", str(LLPC_HOME / "llama-swap")))
-LLPC_STATE_DIR = Path(os.environ.get("LLPC_STATE_DIR", str(LLPC_HOME / ".llama-swap")))
-LLPC_MODELS_PY = Path(os.environ.get("LLPC_MODELS_PY", str(LLPC_SWAP_DIR / "llpc_models.py")))
-LLPC_CONFIG_YAML = Path(os.environ.get("LLPC_CONFIG_YAML", str(LLPC_SWAP_DIR / "config.yaml")))
-LLPC_SWAP_TO = Path(os.environ.get("LLPC_SWAP_TO", str(LLPC_SWAP_DIR / "swap-to.sh")))
+MPU_HOME = Path(os.environ.get("MPU_HOME", "/home/graffunder"))
+MPU_SWAP_DIR = Path(os.environ.get("MPU_SWAP_DIR", str(MPU_HOME / "llama-swap")))
+MPU_STATE_DIR = Path(os.environ.get("MPU_STATE_DIR", str(MPU_HOME / ".llama-swap")))
+MPU_MODELS_PY = Path(os.environ.get("MPU_MODELS_PY", str(MPU_SWAP_DIR / "llpc_models.py")))
+MPU_CONFIG_YAML = Path(os.environ.get("MPU_CONFIG_YAML", str(MPU_SWAP_DIR / "config.yaml")))
+MPU_SWAP_TO = Path(os.environ.get("MPU_SWAP_TO", str(MPU_SWAP_DIR / "swap-to.sh")))
 WAITROOM_URL = os.environ.get("WAITROOM_URL", "http://127.0.0.1:8080").rstrip("/")
 LLAMA_SWAP_URL = os.environ.get("LLAMA_SWAP_URL", "http://127.0.0.1:8090").rstrip("/")
 RAPL_SAMPLE_SCRIPT = Path(__file__).resolve().parent / "rapl_sample.py"
@@ -51,7 +51,7 @@ SERVICE_ROWS: List[Tuple[str, str, Optional[str]]] = [
     ("llama-swap", "llama-swap", "llama-swap gatekeeper"),
     ("whisper-server", "whisper-server", "Whisper.cpp GPU STT"),
     ("whisper-shim", "whisper-shim", "OpenAI STT shim"),
-    ("model-waitroom", "model-waitroom", "llpc model waitroom"),
+    ("model-waitroom", "model-waitroom", "mpu model waitroom"),
     ("xolotl-dsv41.service", "xolotl-dsv41", "Xolotl DeepSeek V4.1"),
     ("maya-glm53", "maya-glm53", "Project Maya GLM-5.3 Flash Maya-M"),
     ("llama-server", None, "llama-server process under llama-qwen"),
@@ -597,7 +597,7 @@ def read_llama_swap_key() -> Optional[str]:
     """Return first llama-swap api key from the existing llpc config."""
     try:
         in_keys = False
-        for line in LLPC_CONFIG_YAML.read_text().splitlines():
+        for line in MPU_CONFIG_YAML.read_text().splitlines():
             if line.strip().startswith("apiKeys:"):
                 in_keys = True
                 continue
@@ -637,9 +637,9 @@ def read_json_file(path: Path) -> Optional[Any]:
 
 
 async def registry_models() -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
-    if not LLPC_MODELS_PY.exists():
-        return None, f"registry missing: {LLPC_MODELS_PY}"
-    rc, out, err = await run_cmd([sys.executable, str(LLPC_MODELS_PY)], timeout=5)
+    if not MPU_MODELS_PY.exists():
+        return None, f"registry missing: {MPU_MODELS_PY}"
+    rc, out, err = await run_cmd([sys.executable, str(MPU_MODELS_PY)], timeout=5)
     if rc != 0:
         return None, err or out
     try:
@@ -650,10 +650,10 @@ async def registry_models() -> Tuple[Optional[List[Dict[str, Any]]], Optional[st
 
 
 def registry_models_sync() -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
-    if not LLPC_MODELS_PY.exists():
-        return None, f"registry missing: {LLPC_MODELS_PY}"
+    if not MPU_MODELS_PY.exists():
+        return None, f"registry missing: {MPU_MODELS_PY}"
     try:
-        proc = subprocess.run([sys.executable, str(LLPC_MODELS_PY)], capture_output=True, text=True, timeout=5)
+        proc = subprocess.run([sys.executable, str(MPU_MODELS_PY)], capture_output=True, text=True, timeout=5)
     except Exception as exc:
         return None, str(exc)
     if proc.returncode != 0:
