@@ -19,13 +19,24 @@ flips, with the commit/deploy reference.
 
 ## Open (2026-12-13 batch, Spec)
 
+## Fixed
+
 - **Reset token speed records isn't a full reset** — the reset button
   deleted the model's row INCLUDING its raw engine snapshot, so the next
   fold treated the live engine's whole lifetime as a fresh baseline and
-  pre-reset requests folded straight back in. Reset should blank the sums
-  but keep the engine baseline so counting restarts from the reset point.
-
-## Fixed
+  pre-reset requests folded straight back in. Reset now blanks the sums
+  but keeps the engine baseline: all-time averages count only traffic
+  after the reset (new engine runs still baseline their own lifetime).
+  Commit `5ba408b`; live check on the loaded Qwen: after reset the rows
+  stayed blank until ONE new door request, which produced the averages
+  alone (no lifetime flood).
+- **Console model table went empty on the renamed box (mpu)** — the
+  machine's rename sweep moved the model registry to
+  `~/llama-swap/mpu_models.py`, but this repo still imported the old
+  `llpc_models` name, so the collector reported "registry missing" and
+  the next `install.sh waitroom` would have clobbered the live door back
+  to a dead import. The repo now uses `mpu_models` everywhere and
+  byte-matches every live door file. Commit `5ba408b`.
 
 - **[2026-12-10 batch] GlAIss virtual model** — clients can name `GlAIss` at
   the door and get whatever text model is loaded when they reach the front of
