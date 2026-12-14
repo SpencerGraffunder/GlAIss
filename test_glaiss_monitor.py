@@ -289,7 +289,9 @@ def test_on_demand_switch_parks_a_model_without_touching_units(tmp_path, monkeyp
 
 def test_reset_stats_route_forgets_a_models_averages(tmp_path, monkeypatch):
     """The Models-tab reset button: 400 without a model, True on the first
-    reset, False when the model has no stored history to forget."""
+    reset, False when the model has no stored history to forget. The row
+    survives blanked — its raw engine snapshot is the baseline the next fold
+    must delta from (Spec 2026-12-13)."""
     c, m = make_monitor(tmp_path, monkeypatch)
     state.fold_engine_totals("Text A", {"since": 1.0, "requests": 2, "prompt_tokens": 100,
                                         "reused": 0, "output_tokens": 40, "prompt_ms": 50.0,
@@ -298,8 +300,31 @@ def test_reset_stats_route_forgets_a_models_averages(tmp_path, monkeypatch):
         assert client.post("/api/control/reset_stats", json={}).status_code == 400
         r = client.post("/api/control/reset_stats", json={"model": "Text A"})
         assert r.status_code == 200 and r.json()["reset"] is True
-        assert state.read_token_stats().get("Text A") is None
+        st = state.read_token_stats().get("Text A")
+        assert st is not None and st["requests"] is None \
+            and st["avg_decode_tps"] is None and st["avg_prefill_tps"] is None, \
+            "reset blanks the averages but keeps the engine baseline"
         assert client.post("/api/control/reset_stats", json={"model": "Text A"}).json()["reset"] is False
+
+
+def test_reset_stats_restarts_counting_from_the_reset_point(tmp_path, monkeypatch):
+    """Spec 2026-12-13: resetting must mean RESET — the live engine's
+    pre-reset lifetime must not fold back in; the averages restart from
+    requests AFTER the reset."""
+    c, m = make_monitor(tmp_path, monkeypatch)
+    t1 = {"since": 1.0, "requests": 5, "prompt_tokens": 500, "reused": 0,
+          "output_tokens": 100, "prompt_ms": 250.0, "decode_ms": 4000.0}
+    state.fold_engine_totals("Text A", dict(t1))     # first sight: whole run = baseline
+    assert state.reset_model_stats("Text A") is True
+    t2 = dict(t1, requests=6, prompt_tokens=600, output_tokens=120,
+              prompt_ms=300.0, decode_ms=4800.0)
+    state.fold_engine_totals("Text A", t2)           # same engine run: delta only
+    st = state.read_token_stats()["Text A"]
+    assert st["requests"] == 1, "only the post-reset request counts"
+    assert abs(st["avg_decode_tps"] - 20 / 0.8) < 0.01, \
+        "avg decode rides only post-reset tokens and time"
+    assert abs(st["avg_prefill_tps"] - 100 / 0.05) < 0.01, \
+        "avg prefill rides only post-reset reads and time"
 
 
 def test_schedule_window_route_and_allowed_now(tmp_path, monkeypatch):

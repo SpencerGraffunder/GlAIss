@@ -122,8 +122,8 @@ from aiohttp import ClientSession, ClientTimeout, web
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:                          # the registry is optional: no registry, no ports
-    import llpc_models        # noqa: E402
-    REGISTRY = llpc_models.load()
+    import mpu_models        # noqa: E402
+    REGISTRY = mpu_models.load()
 except Exception as _reg_err:  # pragma: no cover - only on a broken config
     REGISTRY = None
     _REG_ERR = _reg_err

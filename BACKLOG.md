@@ -17,7 +17,13 @@ flips, with the commit/deploy reference.
 
 (none open)
 
-## Open (2026-12-10 batch, Spec)
+## Open (2026-12-13 batch, Spec)
+
+- **Reset token speed records isn't a full reset** — the reset button
+  deleted the model's row INCLUDING its raw engine snapshot, so the next
+  fold treated the live engine's whole lifetime as a fresh baseline and
+  pre-reset requests folded straight back in. Reset should blank the sums
+  but keep the engine baseline so counting restarts from the reset point.
 
 ## Fixed
 

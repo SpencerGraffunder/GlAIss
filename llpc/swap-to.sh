@@ -40,7 +40,7 @@ STALE="${2:-}"
 # --force: skip the drain-gate for whatever text unit is currently active
 # (kill a live generation on purpose). Normal switches never need it.
 if [ -n "$FORCE" ]; then
-  for u in $(python3 /home/graffunder/llama-swap/llpc_models.py text-units 2>/dev/null); do
+  for u in $(python3 /home/graffunder/llama-swap/mpu_models.py text-units 2>/dev/null); do
     if systemctl is-active --quiet "$u"; then
       mkdir -p /home/graffunder/.llama-swap
       touch "/home/graffunder/.llama-swap/drain-force-$u"

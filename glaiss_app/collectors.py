@@ -35,7 +35,7 @@ from .model_state import (
 MPU_HOME = Path(os.environ.get("MPU_HOME", "/home/graffunder"))
 MPU_SWAP_DIR = Path(os.environ.get("MPU_SWAP_DIR", str(MPU_HOME / "llama-swap")))
 MPU_STATE_DIR = Path(os.environ.get("MPU_STATE_DIR", str(MPU_HOME / ".llama-swap")))
-MPU_MODELS_PY = Path(os.environ.get("MPU_MODELS_PY", str(MPU_SWAP_DIR / "llpc_models.py")))
+MPU_MODELS_PY = Path(os.environ.get("MPU_MODELS_PY", str(MPU_SWAP_DIR / "mpu_models.py")))
 MPU_CONFIG_YAML = Path(os.environ.get("MPU_CONFIG_YAML", str(MPU_SWAP_DIR / "config.yaml")))
 MPU_SWAP_TO = Path(os.environ.get("MPU_SWAP_TO", str(MPU_SWAP_DIR / "swap-to.sh")))
 WAITROOM_URL = os.environ.get("WAITROOM_URL", "http://127.0.0.1:8080").rstrip("/")

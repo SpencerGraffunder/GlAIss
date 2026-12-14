@@ -16,7 +16,7 @@ TTL="${WAITROOM_INTENT_TTL_S:-43200}"
 DEFL="${WAITROOM_DEFAULT_FILE:-$DIR/default-model}"
 LAST="${WAITROOM_LASTMODEL_FILE:-$DIR/last-model}"
 LOCK="${MODEL_LOCK_FILE:-/home/graffunder/.llama-swap/model-lock.json}"
-FALLBACK=$(python3 "$DIR/llpc_models.py" first-text 2>/dev/null) || FALLBACK=""
+FALLBACK=$(python3 "$DIR/mpu_models.py" first-text 2>/dev/null) || FALLBACK=""
 
 python3 - "$LOCK" "$LAST" "$INTENT" "$TTL" "$DEFL" "${FALLBACK:-}" <<'PY'
 import json, sys, time

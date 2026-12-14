@@ -454,15 +454,31 @@ def fold_engine_totals(
 
 
 def reset_model_stats(model: Optional[str], *, path: Optional[Path] = None) -> bool:
-    """Forget a model's all-time sums and last speeds (the Models-tab reset button)."""
+    """Zero a model's all-time sums and last speeds (the Models-tab reset button).
+
+    A reset means RESET (Spec 2026-12-13): averages must restart from requests
+    AFTER the reset. The raw per-run engine snapshot is deliberately KEPT —
+    the live engine has already counted everything since its `since` stamp, and
+    a fold that finds no snapshot takes the engine's WHOLE lifetime as its
+    baseline, which would fold every pre-reset request straight back in (that
+    was the old bug: the delete-everything reset "kept some recent results").
+    A genuinely new engine run after the reset still baselines its own
+    lifetime, by the fold's documented rule."""
     if not model:
         return False
     data = _read_json(path or DEFAULT_TOKEN_STATS_FILE) or {}
     raw_models = data.get("models")
     models = raw_models if isinstance(raw_models, dict) else {}
-    if model not in models:
+    row = models.get(model)
+    if not isinstance(row, dict):
         return False
-    del models[model]
+    cleared = (bool(row.get("cum")) or bool(row.get("last"))
+               or row.get("decode_tps") is not None
+               or row.get("prefill_tps") is not None)
+    if not cleared:
+        return False                       # nothing to forget
+    engine = row.get("engine")
+    models[model] = {"engine": engine} if isinstance(engine, dict) else {}
     _write_json_atomic(path or DEFAULT_TOKEN_STATS_FILE, {"version": 2, "models": models, "updated_at": _now()})
     return True
 

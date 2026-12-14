@@ -51,11 +51,11 @@ COOLDOWN_S = float(os.environ.get("SLOTWD_COOLDOWN_S", "600"))
 # which is the 2026-11-16 self-switching failure. A model the registry cannot
 # see now stops the watchdog instead of being guessed at.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import llpc_models  # noqa: E402
+import mpu_models  # noqa: E402
 
 try:
-    REG = llpc_models.check(llpc_models.load())
-except llpc_models.RegistryError as e:   # pragma: no cover - config broken
+    REG = mpu_models.check(mpu_models.load())
+except mpu_models.RegistryError as e:   # pragma: no cover - config broken
     print(f"SLOT-WD registry unusable, standing down: {e}", flush=True)
     raise SystemExit(0)
 

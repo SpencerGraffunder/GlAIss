@@ -16,7 +16,7 @@
 # Which model: current-model.sh (last-model file > waitroom INTENT when fresh
 # within INTENT_TTL_S > default-model file > first catalog text model). Which
 # UNITS count as "busy" and what the catalog holds
-# both come from the model registry (llpc_models.py -> config.yaml), so adding
+# both come from the model registry (mpu_models.py -> config.yaml), so adding
 # a model needs no edit here — the old hardcoded unit list is what let this
 # backstop fire a warm for Qwen while llama-dsv4 was loading (2026-11-16).
 #
@@ -128,9 +128,9 @@ fi
 # Second gate: while ANY catalog model unit is up or coming up, hands off —
 # closing the window where /running is briefly empty but a load is already in
 # flight. Registry-driven: every model, present and future, is covered.
-UNITS=$(python3 "$DIR/llpc_models.py" all-units 2>/dev/null) || UNITS=""
+UNITS=$(python3 "$DIR/mpu_models.py" all-units 2>/dev/null) || UNITS=""
 if [ -z "$UNITS" ]; then
-  echo "keep-warm: model registry unreadable — not warming (fix llpc_models.py check)"
+  echo "keep-warm: model registry unreadable — not warming (fix mpu_models.py check)"
   exit 0
 fi
 for u in $UNITS; do
