@@ -69,7 +69,12 @@ function GlaissPage({ ctx }) {
   const [base, setBase] = useState(() => normBase(ctx.storage.get('base', DEFAULT_BASE)))
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(base)
-  const [frameKey, setFrameKey] = useState(0)
+  // Nonce (not a counter): it doubles as the frame URL's ?v= query, so every
+  // remount — apply-URL, ↻, page open — is a URL the browser has never
+  // cached and the frame always re-fetches freshly deployed HTML
+  // (2026-12-16: after the credentials fix, a counter kept reusing the
+  // same cached document, so a reload looked like "same thing").
+  const [frameKey, setFrameKey] = useState(() => Date.now())
 
   const health = useQuery({
     queryKey: ['glaiss-health', base],
@@ -163,7 +168,7 @@ function GlaissPage({ ctx }) {
         className: 'min-h-0 flex-1',
         children: jsx(SandboxedFrame, {
           key: frameKey,
-          src: `${base}/`,
+          src: `${base}/?v=${frameKey}`,
           title: 'GlAIss console',
           className: 'h-full w-full border-0'
         })
