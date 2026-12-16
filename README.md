@@ -293,6 +293,12 @@ The console's entire HTTP surface — anything else is a 404:
 subset of `/api/state`, and nothing called them. If you ever need inference
 traffic, that is the door's job on `:8080`.
 
+Requests that carry an `Origin` header (fetches from the Hermes plugin's
+sandboxed frame — an opaque `null` origin) get `Access-Control-Allow-Origin: *`
+on every response; plain navigations and curl see no CORS headers at all. The
+console has no cookies and no auth (Zero Trust guards the tunnel), so the
+wildcard costs nothing. `test_console_cors.py` pins it.
+
 ## Tests
 
 ```bash
@@ -331,3 +337,44 @@ Finally it loads the phone viewport (page must not scroll; controls must not
 clip). Screenshots + JSON report land in `/tmp/glaiss-playtest-<ts>/`; exit 0
 means every phase passed. Run it after `install.sh web`: green pytest is not
 green playtest.
+
+## Hermes plugin (console inside Hermes desktop/webapp)
+
+```bash
+scripts/install-hermes-plugin.sh     # no sudo; symlinks the plugin into ~/.hermes
+```
+
+`hermes_plugin/plugin.js` is a Hermes **desktop plugin** (disk door, plain ESM,
+no build): a sidebar/rail icon and ⌘K command open the `/glaiss` page inside
+Hermes, which embeds the live console in a `SandboxedFrame`. The interface is
+the same page the browser gets — zero drift with the console, and console
+updates need no plugin update. The plugin ships with this repo; the install
+script symlinks the FOLDER at `~/.hermes/desktop-plugins/glaiss` (the Webapp's
+plugin door follows a linked folder like Electron does, but refuses a
+`plugin.js` that is itself a final symlink). Where watch events arrive, the
+app hot-reloads on every repo save; fallback: ⌘K → "Reload desktop plugins";
+enable check: Settings → Plugins.
+
+What the plugin adds around the frame: a health dot (polls `/api/health` every
+10 s), a per-install base-URL setting (default `http://127.0.0.1:8899` — the
+desktop runs on mpu; the URL editor's suggestions carry
+`http://192.168.4.164:8899` and the tunnel URL), a frame reload, and
+"open in browser". Everything inside the frame is the normal console.
+
+Two console-side requirements make the embed work, both in this repo:
+
+- **CORS** — a sandboxed frame fetches with an opaque origin, so its own API
+  calls are cross-origin to itself; see the CORS note in §API.
+- **No native dialogs** — `alert`/`confirm`/`prompt` are suppressed silently in
+  a sandboxed iframe (reset, the window editor and the force-retry died without
+  a word). The page uses its own `#dialog` overlay behind
+  `dlgAlert`/`dlgConfirm`/`dlgPrompt` instead — `test_ui_contract.py` bans the
+  native spellings, and the playtest drives the overlay through its real
+  buttons.
+
+Known embed caveats: the frame's opaque origin also disables `localStorage`
+(the page never used it) and the clipboard, so the proxy chip's click-to-copy
+works in a browser but not inside Hermes — the header shows the address
+anyway. Over the public tunnel the iframe needs an existing Cloudflare Access
+session in that browser/webapp, and an HTTPS Hermes webapp must not be asked
+to frame plain HTTP (mixed content) — point it at the tunnel URL instead.

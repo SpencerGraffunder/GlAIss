@@ -243,6 +243,27 @@ flips, with the commit/deploy reference.
   synthetic-booting phase; live via `install.sh web` (page-only — the door
   was not touched or restarted).
 
+- **[2026-12-16] Hermes plugin — GlAIss inside Hermes desktop/webapp** — Spec
+  asked for GlAIss's full features inside Hermes via a sidebar icon. Shipped:
+  `hermes_plugin/plugin.js` (sidebar/rail icon, `/glaiss` route, ⌘K command)
+  embeds the live console page in a sandboxed iframe — same interface, zero
+  drift — with a health dot, per-install base-URL setting, frame reload and
+  open-in-browser. Installed by `scripts/install-hermes-plugin.sh` (FOLDER
+  symlink into `~/.hermes/desktop-plugins`, hot-reload where watch events
+  arrive). Two console
+  changes carry the embed: CORS `Access-Control-Allow-Origin: *` for
+  Origin-carrying requests (sandboxed frames fetch with an opaque origin;
+  `test_console_cors.py`), and native alert/confirm/prompt replaced by the
+  in-page `#dialog` overlay — in a sandboxed frame the native modals are
+  suppressed silently, which would have killed reset, the window editor and
+  the force-retry there (pinned by `test_no_native_modal_dialogs` + the
+  playtest's dialog phase). Commit `d6a41cc`; pytest 95; console redeployed
+  (`:8899` live with CORS, verified by header); playtest green incl. dialogs;
+  plugin folder-installed on mpu (the Webapp
+  door at `:9119` serves `desktop-plugins`, route verified 401=mounted+gated);
+  renderer shows the rail icon on its next plugin scan (⌘K → Reload desktop
+  plugins forces it).
+
 ## Decisions (no change)
 
 - **Media (Comfy) slot protection** — Spec: "sounds fine?" → verdict: keep.
