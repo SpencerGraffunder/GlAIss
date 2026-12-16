@@ -356,9 +356,10 @@ app hot-reloads on every repo save; fallback: ⌘K → "Reload desktop plugins";
 enable check: Settings → Plugins.
 
 What the plugin adds around the frame: a health dot (polls `/api/health` every
-10 s), a per-install base-URL setting (default `http://127.0.0.1:8899` — the
-desktop runs on mpu; the URL editor's suggestions carry
-`http://192.168.4.164:8899` and the tunnel URL), a frame reload, and
+10 s), a per-install base-URL setting (default `http://192.168.4.164:8899` —
+the frame and health fetches run in the CLIENT, so the address must be one
+that machine can reach; the URL editor also suggests `http://127.0.0.1:8899`
+for an app running on mpu and the tunnel URL), a frame reload, and
 "open in browser". Everything inside the frame is the normal console.
 
 Two console-side requirements make the embed work, both in this repo:

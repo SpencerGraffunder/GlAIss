@@ -34,10 +34,15 @@ import { useState } from 'react'
 
 const ID = 'glaiss'
 const ROUTE = '/glaiss'
-const DEFAULT_BASE = 'http://127.0.0.1:8899'
-// Suggestions for the URL editor: LAN address and the Cloudflare-tunnel entry
-// point (behind Google login — the frame needs an Access session there).
-const SUGGESTIONS = ['http://127.0.0.1:8899', 'http://192.168.4.164:8899', 'https://glaiss.nuclearquads.com']
+// The frame and health fetches run in the CLIENT (browser/webview), not on
+// mpu — so the default must be an address THAT machine can reach, not
+// 127.0.0.1 (that only works when the app itself runs on mpu). LAN first;
+// the URL editor keeps 127.0.0.1 and the tunnel URL on hand.
+const DEFAULT_BASE = 'http://192.168.4.164:8899'
+// Suggestions for the URL editor: loopback (app on mpu) and the
+// Cloudflare-tunnel entry point (behind Google login — the frame needs an
+// Access session there; required for off-LAN clients on HTTPS).
+const SUGGESTIONS = ['http://192.168.4.164:8899', 'http://127.0.0.1:8899', 'https://glaiss.nuclearquads.com']
 const POLL_MS = 10000
 
 const normBase = raw => {
