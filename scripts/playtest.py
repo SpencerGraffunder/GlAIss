@@ -191,6 +191,43 @@ MOBILE_JS = """
   return r; }
 """
 
+DLG_JS = """
+(() => {
+  const R = {};
+  try {
+    // The Hermes plugin embeds this page in a sandboxed iframe where native
+    // modals are suppressed; the #dialog overlay is the only dialog style.
+    // Drive it through the REAL buttons and assert the promise results.
+    const dEl = document.getElementById('dialog');
+    const inp = document.getElementById('dialog-input');
+    R.hidden0 = getComputedStyle(dEl).display === 'none';
+    const facts = [];
+    dlgAlert('playtest notice'); facts.push(dEl.classList.contains('show'));
+    dEl.querySelector('[data-role="ok"]').click();
+    facts.push(getComputedStyle(dEl).display === 'none');
+    const pc = dlgConfirm('playtest decide');
+    const opened = dEl.classList.contains('show');
+    dEl.querySelector('[data-role="cancel"]').click();
+    const pd = dlgPrompt('playtest text', '20:00-06:00');
+    const preset = inp.value;
+    inp.value = '06:00-20:00';
+    dEl.querySelector('[data-role="ok"]').click();
+    Promise.all([pc, pd]).then(rs => {
+      R.shown = facts[0] && opened;
+      R.closed = facts[1] && getComputedStyle(dEl).display === 'none';
+      R.confirm_cancel_false = rs[0] === false;
+      R.prompt_value = rs[1] === '06:00-20:00';
+      R.input_preset = preset === '20:00-06:00';
+      R.ok = R.hidden0 && R.shown && R.closed && R.confirm_cancel_false
+          && R.prompt_value && R.input_preset;
+      document.documentElement.dataset.ptDialog = JSON.stringify(R);
+    });
+  } catch (e) {
+    document.documentElement.dataset.ptDialog = JSON.stringify({ error: String(e) });
+  }
+})();
+"""
+
 
 def read_bridge(page, key, timeout=9000):
     page.wait_for_function(f"() => !!document.documentElement.dataset.{key}", timeout=timeout)
@@ -350,6 +387,17 @@ def run(url: str, out: Path) -> int:
                   contract.get("drop_ok"), str(contract.get("drop")))
             check("model row reads loading while the engine boots, generating once ready",
                   contract.get("rowload_ok"), str(contract.get("rowload"))[:200])
+
+        # PHASE 4c — in-page dialogs: native modals are suppressed in the
+        # Hermes plugin's sandboxed iframe, so the #dialog overlay must
+        # open/close via its buttons and resolve with the native semantics.
+        page.add_script_tag(content=DLG_JS)
+        dlg = read_bridge(page, "ptDialog")
+        if dlg.get("error"):
+            check("dialog hook", False, dlg["error"])
+        else:
+            check("in-page dialogs open/close and resolve like the native ones",
+                  dlg.get("ok"), str(dlg))
 
         ctx.close()
 

@@ -586,3 +586,21 @@ def test_load_unload_fire_without_confirmation_dialogs():
     assert "window.loadModel=async name=>{ try{" in js
     assert "Retry as a force/break-lock emergency action" in js, \
         "the emergency force-retry prompt (error path only) stays"
+
+
+def test_no_native_modal_dialogs():
+    """2026-12-16 (Hermes plugin): the page is embedded in a SANDBOXED iframe
+    where native modals are suppressed silently — reset, the window editor and
+    the force-retry died without a word there. The #dialog overlay behind
+    dlgAlert/dlgConfirm/dlgPrompt is the only dialog style. (The page's own
+    comments must avoid the `alert(`/`confirm(`/`prompt(` spellings too —
+    substring scan, like every pin here.)"""
+    html, js = _html_and_js()
+    assert 'id="dialog"' in html and 'id="dialog-text"' in html \
+        and 'id="dialog-input"' in html, "the overlay and its parts live in the page"
+    assert "#dialog{" in html and "#dialog.show{" in html, \
+        "the overlay must be hidden by default and shown via .show"
+    for native in ("alert(", "confirm(", "prompt("):
+        assert native not in js, f"native {native} is back — dead in a sandboxed frame"
+    for helper in ("dlgAlert", "dlgConfirm", "dlgPrompt"):
+        assert f"const {helper}" in js, f"{helper} must stay the page's dialog door"

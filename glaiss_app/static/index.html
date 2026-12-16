@@ -108,6 +108,20 @@
   .metricline b{color:var(--text);font-weight:600}
   .twocol{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
   ::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#2b323a;border-radius:4px}
+  /* In-page dialogs (2026-12-16): native modals are suppressed in a sandboxed
+     iframe — the Hermes desktop plugin embeds this page in one — and phones
+     handle the overlay far better than the old system prompt box. The #dialog
+     overlay is the ONLY dialog style; buttons carry data-role, never the .mini
+     class (renderJobs disables every .mini while a control job runs). */
+  #dialog{position:fixed;inset:0;z-index:50;display:none;align-items:center;justify-content:center;background:rgba(5,7,9,.66)}
+  #dialog.show{display:flex}
+  #dialog-box{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:14px 16px;min-width:280px;max-width:min(480px,92vw);box-shadow:0 10px 34px rgba(0,0,0,.55)}
+  #dialog-text{font-size:12px;line-height:1.5;white-space:pre-line}
+  #dialog-input{display:none;width:100%;margin-top:10px;background:#0b0d10;border:1px solid var(--border);color:var(--text);border-radius:3px;padding:6px;font:12px var(--mono)}
+  .dlg-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+  .dlg-btn{background:#20262e;border:1px solid var(--border);border-radius:4px;color:var(--text);padding:6px 12px;cursor:pointer}
+  .dlg-btn:hover{border-color:var(--accent)}
+  .dlg-btn.dlg-ok{border-color:var(--accent);color:var(--accent)}
   @media(max-width:1080px){.grid{grid-template-columns:1fr}.charts{grid-template-columns:1fr}.twocol,.gpu-cards{grid-template-columns:1fr}}
   /* Mobile: same one-scroll-container rule as desktop — the page itself never
      scrolls, scrolling happens inside the ops pane (or inside the log box on
@@ -198,6 +212,17 @@
     </div>
   </div>
 </main>
+
+<div id="dialog">
+  <div id="dialog-box">
+    <div id="dialog-text"></div>
+    <input id="dialog-input" type="text" spellcheck="false" autocomplete="off" />
+    <div class="dlg-actions">
+      <button class="dlg-btn" data-role="cancel" type="button">Cancel</button>
+      <button class="dlg-btn dlg-ok" data-role="ok" type="button">OK</button>
+    </div>
+  </div>
+</div>
 
 <script>
 const $ = x => document.getElementById(String(x).replace(/^#/, ''));
@@ -680,13 +705,13 @@ function modelSpeedText(x) {
 }
 
 window.resetModelStats = async (name) => {
-  if (!confirm(`Forget all measured speed history for ${name}? Averages restart from the next request.`)) return;
+  if (!await dlgConfirm(`Forget all measured speed history for ${name}? Averages restart from the next request.`)) return;
   try {
     await post('/api/control/reset_stats', {model:name});
     (state.data?.models||[]).forEach(r=>{ if (r.name===name) { r.avg_decode_tps=null; r.avg_prefill_tps=null; r.stats_requests=null; } });
     state.modelsSig=null;                 // repaint the row now, not next poll
     if (state.data) renderMonitor(state.data);
-  } catch(e){ alert(e.message); }
+  } catch(e){ await dlgAlert(e.message); }
 };
 
 function modelWindowCell(x) {
@@ -701,15 +726,15 @@ window.editWindow = async (name, btn) => {
   // evenings only). Blank clears it and the model may load any time again.
   const row = (state.data?.models||[]).find(r=>r.name===name)||{};
   const cur = row.schedule ? `${row.schedule.start}-${row.schedule.end}` : '';
-  const v = prompt(`Enabled window for ${name} — HH:MM-HH:MM (crossing midnight ok, e.g. 20:00-06:00). Leave blank to allow all day.`, cur);
+  const v = await dlgPrompt(`Enabled window for ${name} — HH:MM-HH:MM (crossing midnight ok, e.g. 20:00-06:00). Leave blank to allow all day.`, cur);
   if (v===null) return;
   const parts = v.trim().split('-').map(s=>s.trim());
   if (v.trim() && (parts.length!==2 || !/^\d{1,2}:\d{2}$/.test(parts[0]) || !/^\d{1,2}:\d{2}$/.test(parts[1])))
-    { alert('Use HH:MM-HH:MM, e.g. 20:00-06:00'); return; }
+    { await dlgAlert('Use HH:MM-HH:MM, e.g. 20:00-06:00'); return; }
   if (btn) btn.disabled = true;
   try {
     await post('/api/control/schedule', v.trim() ? {model:name, start:parts[0], end:parts[1]} : {model:name});
-  } catch(e){ alert(e.message); }
+  } catch(e){ await dlgAlert(e.message); }
   if (btn) btn.disabled = false;
 };
 
@@ -774,10 +799,53 @@ function syncJobBadge(){
 }
 
 async function post(path,body){ const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})}); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d?.error?.message||d?.detail||r.statusText); renderJobs(d.job?[d.job]:state.jobs); setTimeout(poll,300); return d; }
+// In-page dialogs behind dlgAlert/dlgConfirm/dlgPrompt (see the #dialog CSS
+// comment for why). Promise-based; the overlay opens and closes synchronously
+// so no poll loop ever waits on a human. One dialog at a time.
+const dlg = (() => {
+  const box = $('dialog'), text = $('dialog-text'), input = $('dialog-input');
+  const okBtn = box.querySelector('[data-role="ok"]');
+  const cancelBtn = box.querySelector('[data-role="cancel"]');
+  let resolve = null;
+  function onKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); close(false); }
+    else if (e.key === 'Enter') { e.preventDefault(); close(true); }
+  }
+  function close(accepted) {
+    if (!resolve) return;
+    const r = resolve; resolve = null;
+    const value = input.value;
+    input.value = '';
+    box.classList.remove('show');
+    document.removeEventListener('keydown', onKey, true);
+    r({ ok: accepted, value });
+  }
+  box.addEventListener('click', e => { if (e.target === box) close(false); });  // backdrop
+  okBtn.addEventListener('click', () => close(true));
+  cancelBtn.addEventListener('click', () => close(false));
+  function open(message, value) {
+    if (resolve) close(false);          // a second ask supersedes the first
+    text.textContent = message;
+    if (value === null) { input.style.display = 'none'; input.value = ''; }
+    else { input.style.display = 'block'; input.value = value; }
+    box.classList.add('show');
+    (value === null ? okBtn : input).focus();
+    document.addEventListener('keydown', onKey, true);
+    return new Promise(res => { resolve = res; });
+  }
+  return {
+    notify: m => open(m, null).then(() => true),
+    decide: m => open(m, null).then(r => r.ok),
+    text: (m, v) => open(m, v ?? '').then(r => r.ok ? r.value : null),
+  };
+})();
+const dlgAlert = m => dlg.notify(m);
+const dlgConfirm = m => dlg.decide(m);
+const dlgPrompt = (m, v) => dlg.text(m, v);
 // Every model move goes through swap-to.sh on the server (/api/control/*), which
 // is the same path the CLI uses; the console never starts or stops a unit itself.
-window.loadModel=async name=>{ try{await post('/api/control/load',{model:name})}catch(e){alert(e.message)} };
-window.unloadModel=async name=>{ try{await post('/api/control/unload',{model:name})}catch(e){ if(!confirm(e.message+' Retry as a force/break-lock emergency action?'))return; try{await post('/api/control/unload',{model:name,force:true,break_lock:true})}catch(e2){alert(e2.message)} } };
+window.loadModel=async name=>{ try{await post('/api/control/load',{model:name})}catch(e){await dlgAlert(e.message)} };
+window.unloadModel=async name=>{ try{await post('/api/control/unload',{model:name})}catch(e){ if(!await dlgConfirm(e.message+' Retry as a force/break-lock emergency action?'))return; try{await post('/api/control/unload',{model:name,force:true,break_lock:true})}catch(e2){await dlgAlert(e2.message)} } };
 // On-demand is a routing switch in the door, not a load/unload action: it never
 // touches a running unit, it decides whether a request may cause a load.
 window.setOnDemand=async (name,enabled)=>{
@@ -789,7 +857,7 @@ window.setOnDemand=async (name,enabled)=>{
     const d=await post('/api/control/on_demand',{model:name,enabled});
     if (state.data?.model) state.data.model.on_demand_disabled=d.on_demand_disabled||[];
     apply(enabled);
-  } catch(e){ apply(!enabled); alert(e.message); }          // revert to the pre-click value
+  } catch(e){ apply(!enabled); await dlgAlert(e.message); }  // revert to the pre-click value
 };
 $('refresh-state').onclick=poll;
 // Click the proxy chip → copy the harness base URL (Spec 2026-12-05).

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import FastAPI, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.websockets import WebSocketState
 
@@ -133,6 +134,14 @@ class Hub:
 hub = Hub()
 
 app = FastAPI(title="GlAIss console", docs_url=None, redoc_url=None)
+# CORS for the Hermes desktop/webapp plugin: it embeds this page in a
+# SANDBOXED IFRAME whose fetches carry an opaque origin ("null"), so the
+# browser applies CORS even though the page and API share one server. No
+# cookies and no auth here (Zero Trust guards the tunnel), so `*` is free.
+# Only requests that SEND an Origin header get the headers back; plain
+# navigations and the websocket (no CORS on websockets) are untouched.
+app.add_middleware(CORSMiddleware, allow_origins=["*"],
+                   allow_methods=["*"], allow_headers=["*"])
 
 
 @app.get("/")
