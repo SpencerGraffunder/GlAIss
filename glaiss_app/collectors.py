@@ -46,7 +46,7 @@ PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 
 SERVICE_ROWS: List[Tuple[str, str, Optional[str]]] = [
     ("strata31", "strata31", "Strata 3.1 · Qwen Flash Next Q4"),
-    ("llama-q4", "llama-q4", "llama.cpp Qwen4 35B A3B"),
+    ("ninfer-qwen4", "ninfer-qwen4", "NInfer Qwen4 35B A3B"),
     ("comfy-ui", "comfyui", "ComfyUI media engine"),
     ("llama-swap", "llama-swap", "llama-swap gatekeeper"),
     ("whisper-server", "whisper-server", "Whisper.cpp GPU STT"),
@@ -59,7 +59,7 @@ SERVICE_ROWS: List[Tuple[str, str, Optional[str]]] = [
 
 MODEL_PORTS = {
     "strata31": 8085,
-    "llama-q4": 8086,
+    "ninfer-qwen4": 8086,
     "xolotl-dsv41": 8087,
     "maya-glm53": 8089,
     "comfyui": 8188,
