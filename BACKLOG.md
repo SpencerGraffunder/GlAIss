@@ -19,6 +19,13 @@ flips, with the commit/deploy reference.
 
 ## Open (2026-12-13 batch, Spec)
 
+- **[2026-12-15 batch] Queue/load/log cleanup** — Spec's six asks
+  (no booting-model cards, Qwen 1-GPU resilience, Unload works + row
+  flips, last-load-time definition, prefill-percent extrapolation,
+  logs-tab labels) now tracked as GitHub issues
+  `SpencerGraffunder/GlAIss` **#2–#7**; #1 (GLM load time) folded into
+  #5. Details live in the issues, not here.
+
 ## Fixed
 
 - **Reset token speed records isn't a full reset** — the reset button
