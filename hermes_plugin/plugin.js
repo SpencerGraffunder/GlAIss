@@ -55,7 +55,11 @@ const normBase = raw => {
 }
 
 async function fetchHealth(base) {
-  const r = await fetch(`${base}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+  // credentials:'include' — without it the health call is a cross-origin,
+  // cookie-less request, and Cloudflare Access 302s it to a login page that
+  // has no CORS headers, so the dot reads "unreachable" through the tunnel
+  // even when the frame itself is fine (2026-12-16).
+  const r = await fetch(`${base}/api/health`, { cache: 'no-store', credentials: 'include', signal: AbortSignal.timeout(5000) })
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
   return r.json()
 }

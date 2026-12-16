@@ -30,6 +30,18 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **GlAIss-in-Hermes over the tunnel: shell renders, every tile blank,
+  "console unreachable — door status unknown"** (Spec, 2026-12-16) — the
+  sandboxed frame's document is opaque-origin, so its API calls are
+  cross-origin requests that carried NO cookies; Cloudflare Access answers a
+  cookie-less `/api/*` with a 302 to its login page (no CORS headers), and
+  every poll/POST/log fetch failed while the iframe itself was fine. The page
+  fetches now use `credentials:"include"` (state, history, logs, control
+  posts, plugin health dot) and the CORS middleware echoes the request Origin
+  with `allow_credentials` — the wildcard is illegal with credentialed CORS,
+  so the day-one wildcard is what forced the redesign. `test_console_cors.py`
+  re-pinned to echo + ACA-C + a real-webapp-origin case; playtest 31 phases
+  green; deployed live the same day (only `glaiss.service` restarted).
 - **Reset token speed records isn't a full reset** — the reset button
   deleted the model's row INCLUDING its raw engine snapshot, so the next
   fold treated the live engine's whole lifetime as a fresh baseline and

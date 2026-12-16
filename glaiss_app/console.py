@@ -135,12 +135,17 @@ hub = Hub()
 
 app = FastAPI(title="GlAIss console", docs_url=None, redoc_url=None)
 # CORS for the Hermes desktop/webapp plugin: it embeds this page in a
-# SANDBOXED IFRAME whose fetches carry an opaque origin ("null"), so the
-# browser applies CORS even though the page and API share one server. No
-# cookies and no auth here (Zero Trust guards the tunnel), so `*` is free.
-# Only requests that SEND an Origin header get the headers back; plain
-# navigations and the websocket (no CORS on websockets) are untouched.
-app.add_middleware(CORSMiddleware, allow_origins=["*"],
+# SANDBOXED iframe whose document has an opaque origin ("null"), so the
+# browser applies CORS even though the page and API share one server. The
+# frame ALSO sits behind Cloudflare Access in the tunnel case, and Access
+# cookies only ride requests that opt into credentials — so fetches use
+# credentials:"include", which forbids the ACAO wildcard: we echo the
+# request's Origin and allow credentials. No secret rides this (the console
+# has no auth of its own; Zero Trust guards the tunnel), and requests
+# without an Origin header (navigation, curl, monitoring) get no CORS
+# headers at all. test_console_cors.py pins the echo.
+app.add_middleware(CORSMiddleware, allow_origin_regex=".*",
+                   allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
 

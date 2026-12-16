@@ -798,7 +798,14 @@ function syncJobBadge(){
   document.querySelectorAll('.mini').forEach(x=>x.disabled=!!running);
 }
 
-async function post(path,body){ const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})}); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d?.error?.message||d?.detail||r.statusText); renderJobs(d.job?[d.job]:state.jobs); setTimeout(poll,300); return d; }
+async function post(path,body){ const r=await fetch(path,{method:'POST',credentials:'include',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})}); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d?.error?.message||d?.detail||r.statusText); renderJobs(d.job?[d.job]:state.jobs); setTimeout(poll,300); return d; }
+// credentials:'include' on every fetch (2026-12-16): the Hermes plugin's
+// sandboxed frame has an opaque origin, so its own API calls are cross-origin
+// requests that would carry NO cookies by default — and Cloudflare Access
+// answers a cookie-less API call with a 302 to its login page, which has no
+// CORS headers, so every tile goes blank behind the tunnel. With cookies the
+// call reaches the console; the server echoes the request Origin (wildcard is
+// illegal with credentials — console.py CORS).
 // In-page dialogs behind dlgAlert/dlgConfirm/dlgPrompt (see the #dialog CSS
 // comment for why). Promise-based; the overlay opens and closes synchronously
 // so no poll loop ever waits on a human. One dialog at a time.
@@ -881,7 +888,7 @@ async function pollLogs(){
   if($('log-level').value)q.set('level',$('log-level').value);
   const box=$('log-box');
   try{
-    const d=await(await fetch('/api/logs?'+q)).json();
+    const d=await(await fetch('/api/logs?'+q,{credentials:'include'})).json();
     $('log-status').textContent=d.status?.running?`journal follow active · ${d.logs.length} shown`:'journal collector not running';
     box.innerHTML=d.logs.map(x=>`<div class="log ${x.severity}"><span class="time">${new Date(x.ts*1000).toLocaleTimeString()}</span><span class="unit">${esc((x.unit||[]).join(','))}</span>${esc(x.text)}</div>`).join('');
     if ($('log-follow').checked) {
@@ -989,7 +996,7 @@ function drawTokenChart(){
 function renderCharts(){ if(state.activeTab!=='metrics')return; const x=state.history.samples||[], last=x[x.length-1]||{}; const pp=lastHistoryValue('prefill_tps') ?? state.lastPrefill; const dec=lastHistoryValue('decode_tps') ?? state.lastDecode; $('power-now').textContent=fmt(last.system_power_ac_w,' W ~')+(last.system_power_w!=null?` · sensors ${fmt(last.system_power_w,'W')}`:''); $('tps-now').textContent=`dec ${fmt(dec)} · pp ${fmt(pp)}`; $('ram-now').textContent=bytes(last.ram_used_bytes); $('vram-now').textContent=`${fmt(last.vram_used_mib,' MiB')}`;
   drawChart('power-chart','system_power_ac_w','#e0ad43'); drawTokenChart(); drawChart('ram-chart','ram_used_bytes','#5aa9e6',last.ram_total_bytes); drawChart('vram-chart','vram_used_mib','#c07de6',last.vram_total_mib);
 }
-async function poll(){ try{const d=await(await fetch('/api/state')).json(); state.consoleOk=true; renderMonitor(d); const h=await(await fetch('/api/history?seconds=900')).json(); state.history=h; renderCharts();}catch(e){state.consoleOk=false; updateOffline();} }
+async function poll(){ try{const d=await(await fetch('/api/state',{credentials:'include'})).json(); state.consoleOk=true; renderMonitor(d); const h=await(await fetch('/api/history?seconds=900',{credentials:'include'})).json(); state.history=h; renderCharts();}catch(e){state.consoleOk=false; updateOffline();} }
 
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.tabpane').forEach(x=>x.classList.remove('active'));b.classList.add('active');state.activeTab=b.dataset.tab;$('pane-'+state.activeTab).classList.add('active'); if(state.activeTab==='metrics')renderCharts(); if(state.activeTab==='logs')pollLogs();});
 $('log-unit').onchange=pollLogs; $('log-level').onchange=pollLogs; $('log-follow').onchange=()=>state.logTimer&&clearInterval(state.logTimer);

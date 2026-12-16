@@ -294,10 +294,16 @@ subset of `/api/state`, and nothing called them. If you ever need inference
 traffic, that is the door's job on `:8080`.
 
 Requests that carry an `Origin` header (fetches from the Hermes plugin's
-sandboxed frame — an opaque `null` origin) get `Access-Control-Allow-Origin: *`
-on every response; plain navigations and curl see no CORS headers at all. The
-console has no cookies and no auth (Zero Trust guards the tunnel), so the
-wildcard costs nothing. `test_console_cors.py` pins it.
+sandboxed frame — an opaque `null` origin — or from the plugin's own health
+call) get the request Origin **echoed** in `Access-Control-Allow-Origin` plus
+`Access-Control-Allow-Credentials: true`; plain navigations and curl see no
+CORS headers at all. Echo, not wildcard: the page's fetches use
+`credentials:"include"` so the Cloudflare Access cookie rides them (the
+sandboxed frame's document is opaque-origin, so its API calls are
+cross-origin requests that carry no cookies otherwise — cookie-less, Access
+answers the XHR with a 302 to its login page and every tile goes blank), and
+credentialed CORS forbids `*`. The console has no auth of its own (Zero Trust
+guards the tunnel), so echoing costs nothing. `test_console_cors.py` pins it.
 
 ## Tests
 
@@ -376,8 +382,12 @@ page forever — set the LAN URL on those devices instead.
 
 Two console-side requirements make the embed work, both in this repo:
 
-- **CORS** — a sandboxed frame fetches with an opaque origin, so its own API
-  calls are cross-origin to itself; see the CORS note in §API.
+- **CORS + credentialed fetches** — a sandboxed frame fetches with an opaque
+  origin, so its own API calls are cross-origin to itself AND would carry no
+  cookies; behind the tunnel that means Access redirects every XHR to its
+  login page (blank console, "console unreachable — door status unknown").
+  The page fetches with `credentials:"include"` and the server echoes the
+  Origin; see the CORS note in §API.
 - **No native dialogs** — `alert`/`confirm`/`prompt` are suppressed silently in
   a sandboxed iframe (reset, the window editor and the force-retry died without
   a word). The page uses its own `#dialog` overlay behind
