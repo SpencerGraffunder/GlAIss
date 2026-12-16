@@ -356,11 +356,23 @@ app hot-reloads on every repo save; fallback: ⌘K → "Reload desktop plugins";
 enable check: Settings → Plugins.
 
 What the plugin adds around the frame: a health dot (polls `/api/health` every
-10 s), a per-install base-URL setting (default `http://192.168.4.164:8899` —
-the frame and health fetches run in the CLIENT, so the address must be one
-that machine can reach; the URL editor also suggests `http://127.0.0.1:8899`
-for an app running on mpu and the tunnel URL), a frame reload, and
-"open in browser". Everything inside the frame is the normal console.
+10 s), a per-install base-URL setting (default `https://glaiss.nuclearquads.com`
+— the frame and health fetches run in the CLIENT, and the tunnel hostname is
+the one address every device can reach; the URL editor also suggests
+`http://192.168.4.164:8899` for LAN devices and `http://127.0.0.1:8899` for an
+app running on mpu), a frame reload, and "open in browser". Everything inside
+the frame is the normal console.
+
+Tunnel + Access mechanics (2026-12-16, verified against the live zone): the
+Access login page sends `X-Frame-Options: DENY`, so an INTERACTIVE Google
+login cannot happen inside the frame — log in once per device via the "open
+in browser" button, then reload the frame. After that the request never
+leaves glaiss.nuclearquads.com and the console renders. `CF_Authority` is
+`Secure; SameSite=Lax`, which is sent from `hermes.nuclearquads.com` (the
+tunnel serves the webapp at `http://192.168.4.164:9119` — same site), so
+tunnel-in-frame works; from an IP top-level (`192.168.4.164:9119`) the iframe
+is cross-site, the cookie is withheld, and the frame bounces to the login
+page forever — set the LAN URL on those devices instead.
 
 Two console-side requirements make the embed work, both in this repo:
 
@@ -376,6 +388,6 @@ Two console-side requirements make the embed work, both in this repo:
 Known embed caveats: the frame's opaque origin also disables `localStorage`
 (the page never used it) and the clipboard, so the proxy chip's click-to-copy
 works in a browser but not inside Hermes — the header shows the address
-anyway. Over the public tunnel the iframe needs an existing Cloudflare Access
-session in that browser/webapp, and an HTTPS Hermes webapp must not be asked
-to frame plain HTTP (mixed content) — point it at the tunnel URL instead.
+anyway. An HTTPS Hermes webapp never frames plain HTTP (mixed content), so
+over the tunnel both sides are HTTPS; plain-HTTP LAN devices can use either
+the LAN URL (fast) or the tunnel (needs the Access flow above).

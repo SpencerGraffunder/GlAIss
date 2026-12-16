@@ -34,15 +34,18 @@ import { useState } from 'react'
 
 const ID = 'glaiss'
 const ROUTE = '/glaiss'
-// The frame and health fetches run in the CLIENT (browser/webview), not on
-// mpu — so the default must be an address THAT machine can reach, not
-// 127.0.0.1 (that only works when the app itself runs on mpu). LAN first;
-// the URL editor keeps 127.0.0.1 and the tunnel URL on hand.
-const DEFAULT_BASE = 'http://192.168.4.164:8899'
-// Suggestions for the URL editor: loopback (app on mpu) and the
-// Cloudflare-tunnel entry point (behind Google login — the frame needs an
-// Access session there; required for off-LAN clients on HTTPS).
-const SUGGESTIONS = ['http://192.168.4.164:8899', 'http://127.0.0.1:8899', 'https://glaiss.nuclearquads.com']
+// Spec accesses the Hermes webapp from other devices, so the default is the
+// Cloudflare-tunnel hostname — the one address every device can reach. The
+// frame and health fetches run in the CLIENT (browser/webview): LAN/loopback
+// IPs only work for devices on that network, so they stay as suggestions.
+// The tunnel needs a Cloudflare Access session ON THE CLIENT: the Access
+// login page sends X-Frame-Options DENY, so the login itself must happen in
+// a real browser window (the header's "open in browser" button) before the
+// frame will show the console.
+const DEFAULT_BASE = 'https://glaiss.nuclearquads.com'
+// Suggestions for the URL editor: the tunnel (auth'd in this browser), the
+// LAN address (devices on the same network), loopback (app running on mpu).
+const SUGGESTIONS = ['https://glaiss.nuclearquads.com', 'http://192.168.4.164:8899', 'http://127.0.0.1:8899']
 const POLL_MS = 10000
 
 const normBase = raw => {

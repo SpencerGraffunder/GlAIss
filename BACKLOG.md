@@ -262,7 +262,11 @@ flips, with the commit/deploy reference.
   plugin folder-installed on mpu (the Webapp
   door at `:9119` serves `desktop-plugins`, route verified 401=mounted+gated);
   renderer shows the rail icon on its next plugin scan (⌘K → Reload desktop
-  plugins forces it).
+  plugins forces it). Same-day follow-ups: folder-level install and default
+  base `https://glaiss.nuclearquads.com` per Spec (webapp is used from other
+  devices; the Access login page is un-frameable, so first login per device
+  goes through the open-in-browser button — mechanics in `README.md`
+  §Hermes plugin). Commits `ea65da3`, `03e1678`, default → tunnel commit below.
 
 ## Decisions (no change)
 
