@@ -30,6 +30,19 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **QFN loads looked dead and got killed mid-boot — the loading card now wears
+  a live elapsed timer** (Spec, 2026-12-17) — strata31/strata-swift take
+  minutes to boot (tens of GB of experts staged into host RAM; the engine
+  prints "still starting" heartbeats the whole time), but the head card showed
+  a static `loading model` with no progress. Spec judged each boot dead and
+  killed it (manual stops at ~9 min and ~2 min; a `restart glaiss` also
+  severs the load's client, which trips the door's cancel-before-first-byte).
+  Every kill cancels the in-flight load — the engines themselves were healthy,
+  zero errors in their logs. The monitor's activating->ready observer now
+  feeds `boot_elapsed_seconds` to the card: `loading model · Xm Ys` with a
+  title stating minutes of booting is normal work, not a hang, and that
+  restarting mid-boot cancels the load. Shipped in `a957c20` (106 tests).
+
 - **Load/unload (every console POST) dead inside the Hermes frame over the
   tunnel; fine in a browser tab** (Spec, 2026-12-17) — in a tab the page is
   same-origin (no CORS), but inside the sandboxed frame a POST with a JSON
