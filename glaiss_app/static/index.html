@@ -798,7 +798,7 @@ function syncJobBadge(){
   document.querySelectorAll('.mini').forEach(x=>x.disabled=!!running);
 }
 
-async function post(path,body){ const r=await fetch(path,{method:'POST',credentials:'include',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})}); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d?.error?.message||d?.detail||r.statusText); renderJobs(d.job?[d.job]:state.jobs); setTimeout(poll,300); return d; }
+async function post(path,body){ const r=await fetch(path,{method:'POST',credentials:'include',headers:{'content-type':'text/plain;charset=UTF-8'},body:JSON.stringify(body||{})}); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d?.error?.message||d?.detail||r.statusText); renderJobs(d.job?[d.job]:state.jobs); setTimeout(poll,300); return d; }
 // credentials:'include' on every fetch (2026-12-16): the Hermes plugin's
 // sandboxed frame has an opaque origin, so its own API calls are cross-origin
 // requests that would carry NO cookies by default — and Cloudflare Access
@@ -806,6 +806,14 @@ async function post(path,body){ const r=await fetch(path,{method:'POST',credenti
 // CORS headers, so every tile goes blank behind the tunnel. With cookies the
 // call reaches the console; the server echoes the request Origin (wildcard is
 // illegal with credentials — console.py CORS).
+// post() also stays on the SIMPLE text/plain media type (2026-12-17): a JSON
+// media type makes the browser send a CORS preflight first, and a preflight
+// OPTIONS never carries cookies by spec — Access bounces it to its login
+// page and the POST dies before sending, so load/unload did nothing inside
+// the Hermes frame while the same page worked in a browser tab (same-origin,
+// no CORS at all there). A simple request carries the cookie exactly like
+// the working GETs; the server's Request.json() parses the body regardless
+// of media type, so nothing else changes.
 // In-page dialogs behind dlgAlert/dlgConfirm/dlgPrompt (see the #dialog CSS
 // comment for why). Promise-based; the overlay opens and closes synchronously
 // so no poll loop ever waits on a human. One dialog at a time.

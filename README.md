@@ -312,8 +312,11 @@ CORS headers at all. Echo, not wildcard: the page's fetches use
 sandboxed frame's document is opaque-origin, so its API calls are
 cross-origin requests that carry no cookies otherwise — cookie-less, Access
 answers the XHR with a 302 to its login page and every tile goes blank), and
-credentialed CORS forbids `*`. The console has no auth of its own (Zero Trust
-guards the tunnel), so echoing costs nothing. `test_console_cors.py` pins it.
+credentialed CORS forbids `*`. POSTs also stay on the SIMPLE `text/plain`
+media type (2026-12-17): a JSON media type triggers a preflight, preflight
+OPTIONS never carries cookies by spec, and Access bounces the preflight — the
+buttons die inside the frame but work in a browser tab. `test_console_cors.py`
+and `test_post_avoids_the_cors_preflight` pin it.
 
 ## Tests
 

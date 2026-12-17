@@ -30,6 +30,18 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **Load/unload (every console POST) dead inside the Hermes frame over the
+  tunnel; fine in a browser tab** (Spec, 2026-12-17) — in a tab the page is
+  same-origin (no CORS), but inside the sandboxed frame a POST with a JSON
+  media type triggers a CORS preflight, and preflight OPTIONS never carries
+  cookies (fetch spec) — Cloudflare Access bounces it to its login page and
+  the POST dies before sending. `post()` now sends the same JSON body as
+  `text/plain;charset=UTF-8`, a SIMPLE request that carries the Access cookie
+  exactly like the working GETs; Starlette's `Request.json()` parses the body
+  regardless of media type, so no server change was needed. Pinned by
+  `test_post_avoids_the_cors_preflight` (no `application/json` anywhere in the
+  page's JS); live simple-POST check returns the parsed-body 400 + echoed CORS
+  headers; playtest's real-button phases green. Commit below.
 - **GlAIss-in-Hermes over the tunnel: shell renders, every tile blank,
   "console unreachable — door status unknown"** (Spec, 2026-12-16) — the
   sandboxed frame's document is opaque-origin, so its API calls are

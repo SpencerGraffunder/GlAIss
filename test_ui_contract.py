@@ -604,3 +604,18 @@ def test_no_native_modal_dialogs():
         assert native not in js, f"native {native} is back — dead in a sandboxed frame"
     for helper in ("dlgAlert", "dlgConfirm", "dlgPrompt"):
         assert f"const {helper}" in js, f"{helper} must stay the page's dialog door"
+
+
+def test_post_avoids_the_cors_preflight():
+    """2026-12-17 (Hermes plugin, through the tunnel): Cloudflare Access
+    never sees a preflight OPTIONS carrying cookies — the fetch spec sends
+    none on preflights — so any credentialed POST using a non-simple media
+    type dies at the edge and the buttons do nothing inside the sandboxed
+    frame, while the same page works in a browser tab (same-origin, no CORS).
+    `post()` must stay on the simple `text/plain` media type; Starlette's
+    Request.json() parses the body regardless of media type."""
+    html, js = _html_and_js()
+    assert "text/plain;charset=UTF-8" in js, \
+        "post() must send a simple media type so no preflight is triggered"
+    assert "application/json" not in js, \
+        "a JSON media type re-introduces the preflight that Access bounces"
