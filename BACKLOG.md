@@ -305,3 +305,22 @@ Swept past sessions for GlAIss asks that never completed:
 - Door FALLBACK_MODEL "Qwen 3.8 Flash Next Q4" verified still valid (that is
   the strata31 catalog entry, weights intact — the cutover replaced the :8086
   llama.cpp slot only).
+
+  ## 2026-12-16
+
+  - **Show Qwen 4's speed in the Models-tab averages** (Spec: "Make it show the
+  speed in glaiss in the average section"). NInfer (the Qwen 4 engine, live on
+  mpu since 2026-12-16) serves Prometheus TEXT at /metrics mixing `ninfer:`
+  and `llamacpp:` families — the collector's JSON parsers could not read it,
+  the fold stayed empty, and the row's all-time averages sat at "—" while the
+  engine served at ~161 t/s. Fix: `parse_ninfer_metrics` maps the llamacpp:
+  counters onto the fold schema — every mapping verified against the engine's
+  own rate gauges to the decimal (`tokens_predicted_total /
+  tokens_predicted_seconds_total` = `predicted_tokens_seconds`;
+  `prompt_tokens_total / prompt_seconds_total` = `prompt_tokens_seconds`, with
+  the excluded reused tokens restored from `ninfer:reused_prompt_tokens_total`
+  so `prompt_read` stays the recomputed count). Live rates are poll deltas
+  (the engine's gauges are lifetime averages — honest fallback, misleading
+  "now"); `since` is the floored process-start stamp from `uptime_seconds`, so
+  a console restart keeps the run's identity and an engine restart
+  re-baselines. Status: shipping.

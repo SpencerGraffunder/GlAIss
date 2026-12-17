@@ -128,6 +128,20 @@ def http_json_sync(url: str, *, headers: Optional[Dict[str, str]] = None, timeou
         return {"ok": False, "error": str(exc), "url": url}
 
 
+async def http_text(url: str, *, headers: Optional[Dict[str, str]] = None, timeout: float = 5.0):
+    """Full-body TEXT fetch. http_json's non-JSON fallback caps the body at
+    5000 chars, which truncates NInfer's Prometheus /metrics mid-file and
+    would silently drop the llamacpp: series at the bottom."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(url, headers=headers or {})
+            if resp.status_code >= 400:
+                return {"ok": False, "status": resp.status_code, "error": resp.text[:500]}
+            return {"ok": True, "status": resp.status_code, "data": resp.text[:262144]}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "url": url}
+
+
 ENGINE_METRICS_TIMEOUT = float(os.environ.get("GLAISS_ENGINE_METRICS_TIMEOUT", "4"))
 
 
@@ -307,6 +321,26 @@ SLOTS_RATE_PREV: Dict[Any, tuple] = {}
 # at most the seconds between the last fold and the restart, same class as an
 # engine death, which fold_engine_totals already tolerates by design).
 SLOTS_CUM: Dict[str, Dict[str, Any]] = {}
+
+# NInfer (ninfer-all — the Qwen 4 engine) serves Prometheus TEXT at /metrics,
+# mixing its own `ninfer:` family with the llama.cpp `llamacpp:` family. The
+# llamacpp: counters carry the same truths strata's JSON /metrics carries;
+# each mapping was verified against the engine's own rate gauges on 2026-12-16
+# (mpu, exact to the decimal):
+#   llamacpp:prompt_tokens_total           prefill-evaluated tokens, REUSED EXCLUDED
+#   llamacpp:prompt_seconds_total          prefill seconds (ratio = prompt_tokens_seconds gauge)
+#   llamacpp:tokens_predicted_total        generated tokens, MTP acceptances included
+#   llamacpp:tokens_predicted_seconds_total decode seconds (ratio = predicted_tokens_seconds gauge)
+#   llamacpp:requests_processing           requests in flight (any phase)
+#   ninfer:reused_prompt_tokens_total      cache-hit share the fold subtracts back out
+NINFER_UNITS = {"ninfer-qwen4"}
+# Per-unit run state {unit: {"start": int, "uptime": float, "prev": {series: float}}}.
+# In-memory like SLOTS_CUM: `start` is the floored wall-clock process start
+# derived from uptime_seconds, so a console restart re-derives the SAME
+# physical instant (matching the stored `since` unless the floor happens to
+# straddle a second boundary — a benign single re-baseline); an engine restart
+# shows up as uptime going backwards or a counter regressing, and rebaselines.
+NINFER_STATE: Dict[str, Dict[str, Any]] = {}
 
 _SLOTS_BASE = {
     "ok": False, "error": None, "decode_tps": None, "prefill_tps": None,
@@ -554,6 +588,118 @@ def lan_ip() -> Optional[str]:
     return _LAN_IP
 
 
+_NINFER_CORE = (
+    "ninfer:requests_total", "ninfer:reused_prompt_tokens_total",
+    "ninfer:uptime_seconds", "llamacpp:requests_processing",
+    "llamacpp:prompt_tokens_total", "llamacpp:prompt_seconds_total",
+    "llamacpp:tokens_predicted_total", "llamacpp:tokens_predicted_seconds_total",
+)
+
+
+def _parse_prom_text(text: Any) -> Dict[str, float]:
+    """Flat Prometheus-text -> {series: value}. A labelled series
+    (`name{label="v"} value`) keys with its label set and simply never matches
+    a bare name — NInfer publishes none today, and a future labelled series
+    degrades to 'missing series', never to a wrong number."""
+    vals: Dict[str, float] = {}
+    for ln in (text if isinstance(text, str) else "").splitlines():
+        if not ln or ln.startswith("#"):
+            continue
+        name, _, val = ln.rpartition(" ")
+        try:
+            vals[name] = float(val)
+        except ValueError:
+            continue
+    return vals
+
+
+def parse_ninfer_metrics(text: Any, state: Optional[Dict[str, Any]],
+                         now: float) -> tuple:
+    """Normalize NInfer's Prometheus-text /metrics into the engine-metrics shape.
+
+    Returns ``(out, new_state)`` so the function stays pure and testable. The
+    engine's own gauges are LIFETIME averages — honest as a fallback,
+    misleading as "now" — so the live rates are window deltas between polls;
+    `totals` are the lifetime counters mapped onto the fold's schema, with
+    `since` the floored process-start stamp that identifies the run.
+    """
+    out: Dict[str, Any] = dict(_SLOTS_BASE)
+    vals = _parse_prom_text(text)
+    missing = [s for s in _NINFER_CORE if s not in vals]
+    if missing:
+        out["error"] = "metrics missing series: " + ", ".join(missing[:3])
+        return out, state if isinstance(state, dict) else {}
+    st: Dict[str, Any] = state if isinstance(state, dict) else {}
+    raw_prev = st.get("prev")
+    prev: Dict[str, Any] = raw_prev if isinstance(raw_prev, dict) else {}
+    uptime = float(vals.get("ninfer:uptime_seconds") or 0.0)
+    start = st.get("start")
+    new_run = (not isinstance(start, (int, float))
+               or uptime < float(st.get("uptime") or 0.0) - 0.001
+               or any(float(vals.get(k) or 0.0) < float(prev.get(k) or 0.0)
+                      for k in _NINFER_CORE))
+    if new_run:
+        # Stable across polls of the same run; identifies the engine process.
+        start = int(now - uptime)
+        prev = {}
+
+    def _d(series: str) -> float:
+        return float(vals.get(series) or 0.0) - float(prev.get(series) or 0.0)
+
+    # Live decode rate: the window delta while it moves; the engine's own
+    # lifetime-average gauge (predicted_tokens_seconds) as the idle fallback.
+    decode = None
+    if prev:
+        ds = _d("llamacpp:tokens_predicted_seconds_total")
+        dp = _d("llamacpp:tokens_predicted_total")
+        if ds > 0.05 and dp > 0:
+            decode = dp / ds
+    if decode is None:
+        gauge = float(vals.get("llamacpp:predicted_tokens_seconds") or 0.0)
+        decode = gauge if gauge > 0 else None
+    # Live prefill rate: window delta only — there is no honest idle fallback
+    # (the prompt_tokens_seconds gauge would show a lifetime average as "now").
+    prefill = None
+    if prev:
+        ps = _d("llamacpp:prompt_seconds_total")
+        pp = _d("llamacpp:prompt_tokens_total")
+        if ps > 0.05 and pp > 0:
+            prefill = pp / ps
+
+    busy = float(vals.get("llamacpp:requests_processing") or 0.0) > 0
+    phase = "idle"
+    if busy:
+        phase = ("generating"
+                 if decode is not None and (prefill is None or decode >= prefill)
+                 else "reading")
+    out.update({
+        "ok": True, "error": None, "source": "engine/metrics",
+        "decode_tps": round(float(decode), 0) if decode else None,
+        "prefill_tps": round(float(prefill), 0) if prefill else None,
+        "phase": phase, "live_state": phase,
+        "live_running": int(float(vals.get("llamacpp:requests_processing") or 0.0)),
+        "live_queued": int(float(vals.get("llamacpp:requests_deferred") or 0.0)),
+        "requests": int(float(vals.get("ninfer:requests_total") or 0.0)),
+        "lifetime_requests": int(float(vals.get("ninfer:requests_total") or 0.0)),
+        "totals": {
+            "requests": int(float(vals.get("ninfer:requests_total") or 0.0)),
+            # prompt_tokens_total EXCLUDES reused tokens; the fold subtracts
+            # `reused` back out, so hand it the true total — prompt_read then
+            # stays the recomputed count, exactly like the other engines.
+            "prompt_tokens": float(vals.get("llamacpp:prompt_tokens_total") or 0.0)
+                             + float(vals.get("ninfer:reused_prompt_tokens_total") or 0.0),
+            "reused": float(vals.get("ninfer:reused_prompt_tokens_total") or 0.0),
+            "output_tokens": float(vals.get("llamacpp:tokens_predicted_total") or 0.0),
+            "prompt_ms": float(vals.get("llamacpp:prompt_seconds_total") or 0.0) * 1000.0,
+            "decode_ms": float(vals.get("llamacpp:tokens_predicted_seconds_total") or 0.0) * 1000.0,
+            "since": start,
+        },
+    })
+    new_state = {"start": start, "uptime": uptime,
+                 "prev": {k: float(vals.get(k) or 0.0) for k in _NINFER_CORE}}
+    return out, new_state
+
+
 async def engine_metrics(port: Optional[int], api_key: Optional[str] = None,
                          unit: Optional[str] = None) -> Dict[str, Any]:
     """Token speed straight from the loaded engine.
@@ -584,6 +730,20 @@ async def engine_metrics(port: Optional[int], api_key: Optional[str] = None,
         parsed, SLOTS_RATE_PREV, cum = parse_slots_metrics(
             resp.get("data"), SLOTS_RATE_PREV, time.time(), SLOTS_CUM.get(key))
         SLOTS_CUM[key] = cum
+        return parsed
+    if unit in NINFER_UNITS:
+        # NInfer serves Prometheus TEXT, not JSON — full-body fetch, flat parse.
+        resp = await http_text(f"http://127.0.0.1:{port}/metrics", headers=headers,
+                               timeout=ENGINE_METRICS_TIMEOUT)
+        if not resp.get("ok"):
+            out: Dict[str, Any] = dict(_SLOTS_BASE)
+            err = resp.get("error")
+            out["error"] = err if isinstance(err, str) else json.dumps(err)[:200]
+            return out
+        key = str(unit)
+        parsed, new_state = parse_ninfer_metrics(
+            resp.get("data"), NINFER_STATE.get(key), time.time())
+        NINFER_STATE[key] = new_state
         return parsed
     resp = await http_json(f"http://127.0.0.1:{port}/metrics", headers=headers, timeout=ENGINE_METRICS_TIMEOUT)
     parsed = parse_engine_metrics(resp.get("data") if resp.get("ok") else None)

@@ -91,7 +91,7 @@ trusted VPN network (in practice: Cloudflare Access on
   bodies pass through the door verbatim for every model.
 - Token speed measured **by the engine** (`GET /metrics` on the loaded model's
   port). The console cannot measure traffic it does not carry, so there is no
-  proxy-side estimate any more. Three engine schemas exist and all are parsed:
+  proxy-side estimate any more. Four engine schemas exist and all are parsed:
   Strata reports per-request `decode_tok_s` plus `prompt_read`/`prompt_ms`;
   the DS4 engine (DeepSeek V4.1) reports `prompt_total` + `reused` and a null
   `hit_rate`, so prefill is `(prompt_total - reused) / prompt_ms` and KV reuse is
@@ -104,7 +104,14 @@ trusted VPN network (in practice: Cloudflare Access on
   info, every model (Spec 2026-12-01). The parser also synthesizes
   strata-schema `totals` from the observed deltas (finalized tasks + in-flight
   partials capped at the task total), so mainline engines fold into the same
-  all-time avg dec/pp sums as everything else (Spec 2026-12-04). A live `tok_s` from the engine's `live` block wins over
+  all-time avg dec/pp sums as everything else (Spec 2026-12-04). NInfer (the
+  Qwen 4 engine) serves Prometheus TEXT mixing `ninfer:` and `llamacpp:`
+  families; `parse_ninfer_metrics` maps `tokens_predicted_total` /
+  `tokens_predicted_seconds_total` and `prompt_tokens_total` / `prompt_seconds_total`
+  onto the same fold — each mapping verified against the engine's own rate
+  gauges to the decimal — with the reused-token share restored from
+  `ninfer:reused_prompt_tokens_total` so `prompt_read` stays the recomputed
+  count (Spec 2026-12-16). A live `tok_s` from the engine's `live` block wins over
   the last finished request's average while it is generating. The Metrics chart
   plots decode and prefill on the same canvas: decode axis and label on the left,
   prefill axis and label on the right, each with its own scale.

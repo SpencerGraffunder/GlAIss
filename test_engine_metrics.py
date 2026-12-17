@@ -312,3 +312,154 @@ def test_load_times_roundtrip(tmp_path):
     MS.record_load_time("xolotl-dsv41", 55.0, 400.0, path=p)
     assert MS.read_load_times(path=p)["xolotl-dsv41"]["seconds"] == 55.0, \
         "the most recent observed load replaces the previous one"
+
+
+# ---- NInfer (ninfer-qwen4): Prometheus-text /metrics ------------------------
+# Real series names + values captured from the live engine on 2026-12-16 (mpu,
+# Qwen 4 UD-Q4_K_M): the llamacpp: family carries the fold's counters (each
+# verified against the engine's own rate gauges to the decimal), ninfer:
+# carries the cache-hit share and the run's uptime.
+
+def _ninfer(processed=0, reused=0, predicted=0, decode_s=0.0, prompt_s=0.0,
+            requests=0, processing=0, deferred=0, uptime=100.0,
+            gauge_decode=None):
+    lines = [
+        "# HELP llamacpp:prompt_tokens_total Prompt tokens evaluated by prefill.",
+        "# TYPE llamacpp:prompt_tokens_total counter",
+        f"llamacpp:prompt_tokens_total {processed}",
+        f"llamacpp:prompt_seconds_total {prompt_s}",
+        f"llamacpp:tokens_predicted_total {predicted}",
+        f"llamacpp:tokens_predicted_seconds_total {decode_s}",
+        f"llamacpp:requests_processing {processing}",
+        f"llamacpp:requests_deferred {deferred}",
+        f"ninfer:requests_total {requests}",
+        f"ninfer:reused_prompt_tokens_total {reused}",
+        f"ninfer:uptime_seconds {uptime}",
+    ]
+    if gauge_decode is not None:
+        lines.append(f"llamacpp:predicted_tokens_seconds {gauge_decode}")
+    return "\n".join(lines) + "\n"
+
+
+def test_ninfer_totals_map_the_fold_counters():
+    """The fold's prompt_read must stay the RECOMPUTED count: NInfer's
+    prompt_tokens_total excludes reused tokens, so totals carry processed +
+    reused and let fold_engine_totals subtract the pair back."""
+    text = _ninfer(processed=171760, reused=1329111, predicted=32957,
+                   decode_s=204.129, prompt_s=26.14, requests=19,
+                   processing=0, uptime=340.2)
+    out, st = C.parse_ninfer_metrics(text, {}, 1000.0)
+    t = out["totals"]
+    assert out["ok"] is True and out["error"] is None
+    assert t["requests"] == 19
+    assert t["prompt_tokens"] == 171760 + 1329111
+    assert t["reused"] == 1329111
+    assert t["output_tokens"] == 32957
+    assert abs(t["prompt_ms"] - 26140.0) < 1e-6
+    assert abs(t["decode_ms"] - 204129.0) < 1e-6
+    assert t["since"] == int(1000.0 - 340.2), "floored process start identifies the run"
+    assert st["start"] == t["since"]
+
+
+def test_ninfer_live_rates_are_window_deltas():
+    """The engine's gauges are LIFETIME averages; the honest "now" rates are
+    deltas between polls — the same discipline as the mainline /slots path."""
+    text1 = _ninfer(processed=1000, reused=500, predicted=100, decode_s=1.0,
+                    prompt_s=0.5, requests=3, processing=1, uptime=100.0,
+                    gauge_decode=161.5)
+    out1, st1 = C.parse_ninfer_metrics(text1, {}, 200.0)
+    assert out1["prefill_tps"] is None
+    assert out1["decode_tps"] == 162, "first sample has no delta; the engine's own gauge is the fallback"
+    assert out1["phase"] == "generating" and out1["live_running"] == 1
+
+    # decode-only window: +310 predicted tokens over 2.5 s of decode time
+    text2 = _ninfer(processed=1000, reused=500, predicted=410, decode_s=3.5,
+                    prompt_s=0.5, requests=3, processing=1, uptime=101.5)
+    out2, st2 = C.parse_ninfer_metrics(text2, st1, 201.5)
+    assert out2["decode_tps"] == 124 and out2["prefill_tps"] is None
+    assert out2["phase"] == "generating"
+
+    # prefill-only window: 4000 recomputed tokens over 1.0 s of prefill time
+    text3 = _ninfer(processed=5000, reused=500, predicted=410, decode_s=3.5,
+                    prompt_s=1.5, requests=3, processing=1, uptime=102.5)
+    out3, st3 = C.parse_ninfer_metrics(text3, st2, 202.5)
+    assert out3["prefill_tps"] == 4000 and out3["decode_tps"] is None
+    assert out3["phase"] == "reading"
+
+    # idle: nothing moves, nothing in flight
+    text4 = _ninfer(processed=5000, reused=500, predicted=410, decode_s=3.5,
+                    prompt_s=1.5, requests=4, processing=0, uptime=104.0)
+    out4, st4 = C.parse_ninfer_metrics(text4, st3, 204.0)
+    assert out4["phase"] == "idle" and out4["decode_tps"] is None
+    assert out4["totals"]["requests"] == 4
+    assert st4["start"] == st1["start"], "same engine run keeps its stamp"
+
+
+def test_ninfer_engine_restart_rebaselines():
+    """uptime going backwards means a new engine process: fresh `since`,
+    deltas dropped, whole lifetime re-baselined (the fold then treats the
+    new run as first seen)."""
+    text1 = _ninfer(processed=900, reused=10, predicted=90, decode_s=9.0,
+                    prompt_s=1.0, requests=9, processing=1, uptime=500.0)
+    _, st1 = C.parse_ninfer_metrics(text1, {}, 600.0)
+    text2 = _ninfer(processed=900, reused=10, predicted=90, decode_s=9.0,
+                    prompt_s=1.0, requests=9, processing=1, uptime=500.0)
+    out2, st2 = C.parse_ninfer_metrics(text2, st1, 602.0)
+    assert out2["totals"]["since"] == st1["start"], "same run keeps its stamp"
+    text3 = _ninfer(processed=5, reused=0, predicted=1, decode_s=0.1,
+                    prompt_s=0.0, requests=0, processing=1, uptime=3.0)
+    out3, st3 = C.parse_ninfer_metrics(text3, st2, 605.0)
+    assert out3["totals"]["since"] == int(605.0 - 3.0), "fresh process, fresh stamp"
+    assert out3["decode_tps"] is None, "no deltas against a new run"
+
+
+def test_ninfer_missing_series_is_an_error_not_a_zero():
+    out, _ = C.parse_ninfer_metrics("# nothing here\n", {}, 10.0)
+    assert out["ok"] is False and "missing series" in out["error"]
+
+
+def test_ninfer_totals_fold_into_lifetime_averages(tmp_path):
+    """Same all-time averages as every other engine: the Models-tab average
+    cell fills from these totals (Spec 2026-12-16: show the speed)."""
+    from glaiss_app import model_state as MS
+    stats = tmp_path / "token-stats.json"
+    out1, st1 = C.parse_ninfer_metrics(
+        _ninfer(processed=8000, reused=30000, predicted=0, decode_s=0.0,
+                prompt_s=2.0, requests=1, processing=1, uptime=100.0), {}, 100.0)
+    out2, st2 = C.parse_ninfer_metrics(
+        _ninfer(processed=8000, reused=30000, predicted=20, decode_s=4.0,
+                prompt_s=2.0, requests=1, processing=1, uptime=104.0), st1, 104.0)
+    MS.fold_engine_totals("Qwen 4.0 35B A3B", out2["totals"],
+                          {"decode_tps": out2["decode_tps"],
+                           "prefill_tps": out2["prefill_tps"]}, path=stats)
+    row = MS.read_token_stats(path=stats)["Qwen 4.0 35B A3B"]
+    assert row["avg_decode_tps"] == 5.0        # 20 tokens / 4.0 s
+    assert row["avg_prefill_tps"] == 4000.0    # 8000 recomputed / 2.0 s
+    assert row["requests"] == 1
+
+
+def test_engine_metrics_dispatches_ninfer_to_the_text_parser():
+    import asyncio
+    calls = {"json": 0, "text": 0}
+
+    async def fake_text(url, *, headers=None, timeout=5.0):
+        calls["text"] += 1
+        return {"ok": True, "status": 200,
+                "data": _ninfer(processed=10, reused=5, predicted=2, decode_s=1.0,
+                                prompt_s=0.5, requests=1, processing=1, uptime=50.0)}
+
+    async def fake_json(url, *, headers=None, timeout=5.0, method="GET", data=None):
+        calls["json"] += 1
+        return {"ok": True, "status": 200, "data": {}}
+
+    orig_t, orig_j = C.http_text, C.http_json
+    C.http_text, C.http_json = fake_text, fake_json
+    try:
+        out = asyncio.run(C.engine_metrics(8086, None, unit="ninfer-qwen4"))
+        assert out["ok"] is True and out["totals"]["requests"] == 1
+        assert calls["text"] == 1 and calls["json"] == 0, \
+            "NInfer is served Prometheus TEXT — never the JSON fetch"
+        asyncio.run(C.engine_metrics(8085, None, unit="strata-swift"))
+        assert calls["json"] == 1, "other units keep the JSON /metrics path"
+    finally:
+        C.http_text, C.http_json = orig_t, orig_j
