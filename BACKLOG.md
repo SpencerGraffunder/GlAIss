@@ -338,4 +338,8 @@ Swept past sessions for GlAIss asks that never completed:
   card's `prefill · X%` / `generating · N tokens`) plus the completed
   request's `length x/y` numbers; a boundary missed between polls degrades to
   no live fields, never to wrong ones. Phase is now window-honest too: a
-  request that just became busy reads first. Status: shipping.
+  request that just became busy reads first. Status: shipped in `35d753f`
+  (deployed 22:26; verified live with an uncached 57,088-token request —
+  live_prompt_read climbed 0→49,152 in the engine's 8,192-token read blocks
+  against live_prompt_total 57,088 == usage.prompt_tokens exactly, then the
+  completed request's 52,992 landed in prompt_total/prompt_read; 104 tests).
