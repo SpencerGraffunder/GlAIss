@@ -370,7 +370,8 @@ def test_ninfer_live_rates_are_window_deltas():
     out1, st1 = C.parse_ninfer_metrics(text1, {}, 200.0)
     assert out1["prefill_tps"] is None
     assert out1["decode_tps"] == 162, "first sample has no delta; the engine's own gauge is the fallback"
-    assert out1["phase"] == "generating" and out1["live_running"] == 1
+    assert out1["phase"] == "reading", "a request that just became busy reads first — no per-request movement yet"
+    assert out1["live_running"] == 1
 
     # decode-only window: +310 predicted tokens over 2.5 s of decode time
     text2 = _ninfer(processed=1000, reused=500, predicted=410, decode_s=3.5,
@@ -438,6 +439,65 @@ def test_ninfer_totals_fold_into_lifetime_averages(tmp_path):
     assert row["requests"] == 1
 
 
+def _ninfer_slots(busy=False, total=0, cache=0):
+    """The /slots shape NInfer serves (probe-verified 2026-12-16): while busy,
+    n_prompt_tokens is the in-flight request's TOTAL prompt length and
+    n_prompt_tokens_cache its cached share."""
+    return [{"id": 0, "is_processing": busy, "n_ctx": 262144,
+             "n_prompt_tokens": total, "n_prompt_tokens_cache": cache,
+             "retained": not busy, "speculative": True}]
+
+
+def test_ninfer_live_fields_track_the_in_flight_request():
+    """The card's gen count and prefill % need per-request truth, and NInfer
+    exposes none directly: /slots names the in-flight prompt's TOTAL while
+    busy, and the /metrics counters delta exactly per request. The parser
+    tracks the boundary itself (Spec 2026-12-16: the cards showed neither)."""
+    # idle: nothing tracked, nothing live
+    t_idle = _ninfer(processed=1000, reused=500, predicted=100, decode_s=10.0,
+                     prompt_s=5.0, requests=7, processing=0, uptime=100.0)
+    out0, st0 = C.parse_ninfer_metrics(t_idle, {}, 100.0, slots=_ninfer_slots(False))
+    assert out0["phase"] == "idle" and out0["live_generated"] is None
+    # the request starts: /slots names its total (33,027); nothing moved yet
+    t_start = _ninfer(processed=1000, reused=500, predicted=100, decode_s=10.0,
+                      prompt_s=5.0, requests=7, processing=1, uptime=101.0)
+    out1, st1 = C.parse_ninfer_metrics(t_start, st0, 101.0,
+                                       slots=_ninfer_slots(True, 33027, 33021))
+    assert out1["phase"] == "reading"
+    assert out1["live_prompt_total"] == 33027
+    assert out1["live_prompt_read"] == 0 and out1["live_generated"] == 0
+    # mid-generation: 3,000 recomputed and 120 generated since it started
+    t_gen = _ninfer(processed=4000, reused=500, predicted=220, decode_s=10.6,
+                    prompt_s=5.4, requests=7, processing=1, uptime=101.6)
+    out2, st2 = C.parse_ninfer_metrics(t_gen, st1, 101.6,
+                                       slots=_ninfer_slots(True, 33027, 33021))
+    assert out2["phase"] == "generating", "decode window (0.6 s) outruns prefill (0.4 s)"
+    assert out2["live_generated"] == 120
+    assert out2["live_prompt_read"] == 3000
+    assert out2["live_tok_s"] == 200.0, "120 tokens / 0.6 s — the card's rateGen anchor"
+    # it completes: the per-request numbers become the card's last-measured ones
+    t_done = _ninfer(processed=4000, reused=500, predicted=220, decode_s=10.6,
+                     prompt_s=5.4, requests=8, processing=0, uptime=102.0)
+    out3, st3 = C.parse_ninfer_metrics(t_done, st2, 102.0, slots=_ninfer_slots(False))
+    assert out3["phase"] == "idle" and out3["live_generated"] is None
+    assert out3["prompt_total"] == 3000 and out3["prompt_read"] == 3000
+    assert out3["generated"] == 120 and out3["cache_hit_rate"] == 0.0
+    assert out3["reused_tokens"] == 0
+
+
+def test_ninfer_warm_request_reads_honest_low_percent():
+    """A fully cached prompt recomputes almost nothing: rd stays ~0 against a
+    large total — the card's prefill % tells the truth instead of inflating."""
+    t0 = _ninfer(processed=0, reused=0, predicted=0, decode_s=0.0, prompt_s=0.0,
+                 requests=1, processing=1, uptime=50.0)
+    _, st0 = C.parse_ninfer_metrics(t0, {}, 50.0, slots=_ninfer_slots(True, 33027, 33021))
+    t1 = _ninfer(processed=6, reused=33021, predicted=20, decode_s=0.1, prompt_s=0.0,
+                 requests=1, processing=1, uptime=50.2)
+    out, _ = C.parse_ninfer_metrics(t1, st0, 50.2, slots=_ninfer_slots(True, 33027, 33021))
+    assert out["live_prompt_read"] == 6 and out["live_prompt_total"] == 33027
+    assert out["live_generated"] == 20
+
+
 def test_engine_metrics_dispatches_ninfer_to_the_text_parser():
     import asyncio
     calls = {"json": 0, "text": 0}
@@ -457,9 +517,9 @@ def test_engine_metrics_dispatches_ninfer_to_the_text_parser():
     try:
         out = asyncio.run(C.engine_metrics(8086, None, unit="ninfer-qwen4"))
         assert out["ok"] is True and out["totals"]["requests"] == 1
-        assert calls["text"] == 1 and calls["json"] == 0, \
-            "NInfer is served Prometheus TEXT — never the JSON fetch"
+        assert calls["text"] == 1, "NInfer metrics are served as Prometheus TEXT"
+        assert calls["json"] == 1, "…and /slots rides along for the in-flight prompt total"
         asyncio.run(C.engine_metrics(8085, None, unit="strata-swift"))
-        assert calls["json"] == 1, "other units keep the JSON /metrics path"
+        assert calls["json"] == 2, "other units keep the JSON /metrics path"
     finally:
         C.http_text, C.http_json = orig_t, orig_j

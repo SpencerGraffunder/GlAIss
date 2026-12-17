@@ -326,3 +326,16 @@ Swept past sessions for GlAIss asks that never completed:
   re-baselines. Status: shipped in `0094309` (deployed 2026-12-16 22:17;
   verified live — Qwen 4 row: avg 189.3 dec / 6540.5 prefill over 39
   measured requests, QFN's averages untouched).
+- **Qwen 4 card: gen token count + prefill %** (Spec: "In the cards it doesn't
+  show the gen token amount or pp percentage"). NInfer has no per-request live
+  block; probes of the running engine (2026-12-16) established the truth it
+  does expose: `/slots` while busy carries `is_processing` + the in-flight
+  prompt's TOTAL (`n_prompt_tokens` == `usage.prompt_tokens` exactly,
+  `n_prompt_tokens_cache` == `cached_tokens`), and the `/metrics` counters
+  delta exactly per request (`prompt_tokens_total`, `tokens_predicted_total`).
+  The parser now tracks the request boundary (`requests_processing` +
+  `requests_total`) and fills `live_prompt_read/total` + `live_generated` (the
+  card's `prefill · X%` / `generating · N tokens`) plus the completed
+  request's `length x/y` numbers; a boundary missed between polls degrades to
+  no live fields, never to wrong ones. Phase is now window-honest too: a
+  request that just became busy reads first. Status: shipping.

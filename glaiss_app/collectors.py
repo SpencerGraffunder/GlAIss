@@ -594,6 +594,16 @@ _NINFER_CORE = (
     "llamacpp:prompt_tokens_total", "llamacpp:prompt_seconds_total",
     "llamacpp:tokens_predicted_total", "llamacpp:tokens_predicted_seconds_total",
 )
+# Regression detector: ONLY monotonically-increasing counters. Gauges
+# (requests_processing, requests_deferred) legitimately fall — a request
+# completing drops processing to 0 — and counting a gauge fall as a restart
+# would wipe the in-flight tracking exactly at finalization (test caught it
+# 2026-12-16). uptime_seconds is its own restart signal, checked separately.
+_NINFER_REGRESS = (
+    "ninfer:requests_total", "ninfer:reused_prompt_tokens_total",
+    "llamacpp:prompt_tokens_total", "llamacpp:prompt_seconds_total",
+    "llamacpp:tokens_predicted_total", "llamacpp:tokens_predicted_seconds_total",
+)
 
 
 def _parse_prom_text(text: Any) -> Dict[str, float]:
@@ -614,7 +624,7 @@ def _parse_prom_text(text: Any) -> Dict[str, float]:
 
 
 def parse_ninfer_metrics(text: Any, state: Optional[Dict[str, Any]],
-                         now: float) -> tuple:
+                         now: float, slots: Any = None) -> tuple:
     """Normalize NInfer's Prometheus-text /metrics into the engine-metrics shape.
 
     Returns ``(out, new_state)`` so the function stays pure and testable. The
@@ -622,6 +632,16 @@ def parse_ninfer_metrics(text: Any, state: Optional[Dict[str, Any]],
     misleading as "now" — so the live rates are window deltas between polls;
     `totals` are the lifetime counters mapped onto the fold's schema, with
     `since` the floored process-start stamp that identifies the run.
+
+    The card's per-request fields (prefill %, gen count) come from tracking
+    the in-flight request across polls: `requests_processing` / `is_processing`
+    mark the boundary, the counter deltas since the boundary are this
+    request's recomputed/generated share, and `/slots` names the in-flight
+    prompt's TOTAL length (probe-verified 2026-12-16: while busy,
+    `n_prompt_tokens` == the request's usage.prompt_tokens exactly). A
+    completed request's numbers land in the engine-level prompt_total /
+    prompt_read fields (the card's `length x/y` span); a boundary missed
+    between polls degrades to no live fields, never to wrong ones.
     """
     out: Dict[str, Any] = dict(_SLOTS_BASE)
     vals = _parse_prom_text(text)
@@ -637,23 +657,64 @@ def parse_ninfer_metrics(text: Any, state: Optional[Dict[str, Any]],
     new_run = (not isinstance(start, (int, float))
                or uptime < float(st.get("uptime") or 0.0) - 0.001
                or any(float(vals.get(k) or 0.0) < float(prev.get(k) or 0.0)
-                      for k in _NINFER_CORE))
+                      for k in _NINFER_REGRESS))
     if new_run:
         # Stable across polls of the same run; identifies the engine process.
         start = int(now - uptime)
         prev = {}
 
-    def _d(series: str) -> float:
-        return float(vals.get(series) or 0.0) - float(prev.get(series) or 0.0)
+    def _v(series: str) -> float:
+        return float(vals.get(series) or 0.0)
 
-    # Live decode rate: the window delta while it moves; the engine's own
-    # lifetime-average gauge (predicted_tokens_seconds) as the idle fallback.
+    def _d(series: str) -> float:
+        return _v(series) - float(prev.get(series) or 0.0)
+
+    # ---- busy + the in-flight slot (NInfer serves one slot) ----------------
+    processing = _v("llamacpp:requests_processing")
+    busy_slots = [s for s in (slots if isinstance(slots, list) else [])
+                  if isinstance(s, dict) and s.get("is_processing")]
+    busy = processing > 0 or bool(busy_slots)
+    slot = busy_slots[0] if busy_slots else None
+    reqs_now = _v("ninfer:requests_total")
+
+    # ---- request-boundary tracking: per-request truth for the card ---------
+    raw_base = st.get("req_base")
+    req_base: Optional[Dict[str, Any]] = raw_base if isinstance(raw_base, dict) else None
+    raw_last = st.get("last")
+    last: Optional[Dict[str, Any]] = raw_last if isinstance(raw_last, dict) else None
+    if new_run:
+        req_base = last = None
+    if req_base is not None and (reqs_now > float(req_base.get("reqs") or 0.0)
+                                 or not busy):
+        # The request that started at the base finished (or was dropped):
+        # its deltas are this request's per-request numbers. prompt_tokens_total
+        # excludes reuse, so the request's true total is the pair.
+        d_proc = _v("llamacpp:prompt_tokens_total") - float(req_base.get("processed") or 0.0)
+        d_reused = _v("ninfer:reused_prompt_tokens_total") - float(req_base.get("reused") or 0.0)
+        total = max(0.0, d_proc) + max(0.0, d_reused)
+        last = {
+            "prompt_total": total,
+            "prompt_read": max(0.0, d_proc),
+            "reused": max(0.0, d_reused),
+            "generated": max(0.0, _v("llamacpp:tokens_predicted_total")
+                             - float(req_base.get("predicted") or 0.0)),
+            "cache_hit_rate": (max(0.0, d_reused) / total) if total > 0 else None,
+        }
+        req_base = None
+    if busy and req_base is None:
+        req_base = {"processed": _v("llamacpp:prompt_tokens_total"),
+                    "reused": _v("ninfer:reused_prompt_tokens_total"),
+                    "predicted": _v("llamacpp:tokens_predicted_total"),
+                    "reqs": reqs_now}
+
+    # ---- live rates (window deltas; decode falls back to the engine gauge) --
     decode = None
+    live_tok_s = None
     if prev:
         ds = _d("llamacpp:tokens_predicted_seconds_total")
         dp = _d("llamacpp:tokens_predicted_total")
         if ds > 0.05 and dp > 0:
-            decode = dp / ds
+            decode = live_tok_s = dp / ds
     if decode is None:
         gauge = float(vals.get("llamacpp:predicted_tokens_seconds") or 0.0)
         decode = gauge if gauge > 0 else None
@@ -666,37 +727,67 @@ def parse_ninfer_metrics(text: Any, state: Optional[Dict[str, Any]],
         if ps > 0.05 and pp > 0:
             prefill = pp / ps
 
-    busy = float(vals.get("llamacpp:requests_processing") or 0.0) > 0
+    # ---- live per-request fields for the card ------------------------------
+    live_rd = live_gen = live_tot = None
+    if busy and req_base is not None:
+        live_rd = max(0.0, _v("llamacpp:prompt_tokens_total")
+                      - float(req_base.get("processed") or 0.0))
+        live_gen = max(0.0, _v("llamacpp:tokens_predicted_total")
+                       - float(req_base.get("predicted") or 0.0))
+        if slot is not None:
+            tot = float(slot.get("n_prompt_tokens") or 0.0)
+            live_tot = tot if tot > 0 else None
+
+    # ---- phase: what the engine is doing THIS window -----------------------
     phase = "idle"
     if busy:
-        phase = ("generating"
-                 if decode is not None and (prefill is None or decode >= prefill)
-                 else "reading")
+        d_dec_s = _d("llamacpp:tokens_predicted_seconds_total") if prev else 0.0
+        d_pr_s = _d("llamacpp:prompt_seconds_total") if prev else 0.0
+        if d_dec_s > 0.05 or d_pr_s > 0.05:
+            phase = "generating" if d_dec_s >= d_pr_s else "reading"
+        elif live_gen and live_gen > 0:
+            phase = "generating"
+        else:
+            phase = "reading"   # a request that just became busy reads first
     out.update({
         "ok": True, "error": None, "source": "engine/metrics",
         "decode_tps": round(float(decode), 0) if decode else None,
         "prefill_tps": round(float(prefill), 0) if prefill else None,
         "phase": phase, "live_state": phase,
-        "live_running": int(float(vals.get("llamacpp:requests_processing") or 0.0)),
-        "live_queued": int(float(vals.get("llamacpp:requests_deferred") or 0.0)),
-        "requests": int(float(vals.get("ninfer:requests_total") or 0.0)),
-        "lifetime_requests": int(float(vals.get("ninfer:requests_total") or 0.0)),
+        "live_running": int(processing) if processing > 0 else (1 if busy else 0),
+        "live_queued": int(_v("llamacpp:requests_deferred")),
+        "requests": int(reqs_now),
+        "lifetime_requests": int(reqs_now),
+        # The card's `length x/y` span + queue-box accounting read the LAST
+        # completed request's measured prefill (same semantics as strata's).
+        "prompt_tokens": last["prompt_total"] if last else None,
+        "prompt_total": last["prompt_total"] if last else None,
+        "prompt_read": last["prompt_read"] if last else None,
+        "reused_tokens": last["reused"] if last else None,
+        "cache_hit_rate": last["cache_hit_rate"] if last else None,
+        "generated": last["generated"] if last else None,
+        "live_prompt_read": live_rd,
+        "live_prompt_total": live_tot,
+        "live_generated": live_gen,
+        "live_max_tokens": None,
+        "live_tok_s": round(live_tok_s, 1) if live_tok_s else None,
         "totals": {
-            "requests": int(float(vals.get("ninfer:requests_total") or 0.0)),
+            "requests": int(reqs_now),
             # prompt_tokens_total EXCLUDES reused tokens; the fold subtracts
             # `reused` back out, so hand it the true total — prompt_read then
             # stays the recomputed count, exactly like the other engines.
-            "prompt_tokens": float(vals.get("llamacpp:prompt_tokens_total") or 0.0)
-                             + float(vals.get("ninfer:reused_prompt_tokens_total") or 0.0),
-            "reused": float(vals.get("ninfer:reused_prompt_tokens_total") or 0.0),
-            "output_tokens": float(vals.get("llamacpp:tokens_predicted_total") or 0.0),
-            "prompt_ms": float(vals.get("llamacpp:prompt_seconds_total") or 0.0) * 1000.0,
-            "decode_ms": float(vals.get("llamacpp:tokens_predicted_seconds_total") or 0.0) * 1000.0,
+            "prompt_tokens": _v("llamacpp:prompt_tokens_total")
+                             + _v("ninfer:reused_prompt_tokens_total"),
+            "reused": _v("ninfer:reused_prompt_tokens_total"),
+            "output_tokens": _v("llamacpp:tokens_predicted_total"),
+            "prompt_ms": _v("llamacpp:prompt_seconds_total") * 1000.0,
+            "decode_ms": _v("llamacpp:tokens_predicted_seconds_total") * 1000.0,
             "since": start,
         },
     })
     new_state = {"start": start, "uptime": uptime,
-                 "prev": {k: float(vals.get(k) or 0.0) for k in _NINFER_CORE}}
+                 "prev": {k: _v(k) for k in _NINFER_CORE},
+                 "req_base": req_base, "last": last}
     return out, new_state
 
 
@@ -732,17 +823,23 @@ async def engine_metrics(port: Optional[int], api_key: Optional[str] = None,
         SLOTS_CUM[key] = cum
         return parsed
     if unit in NINFER_UNITS:
-        # NInfer serves Prometheus TEXT, not JSON — full-body fetch, flat parse.
-        resp = await http_text(f"http://127.0.0.1:{port}/metrics", headers=headers,
-                               timeout=ENGINE_METRICS_TIMEOUT)
-        if not resp.get("ok"):
+        # NInfer serves Prometheus TEXT, not JSON — full-body fetch; /slots
+        # rides along for the in-flight request's prompt TOTAL (the only
+        # per-request field the engine exposes while busy).
+        mresp, sresp = await asyncio.gather(
+            http_text(f"http://127.0.0.1:{port}/metrics", headers=headers,
+                      timeout=ENGINE_METRICS_TIMEOUT),
+            http_json(f"http://127.0.0.1:{port}/slots", headers=headers,
+                      timeout=ENGINE_METRICS_TIMEOUT))
+        if not mresp.get("ok"):
             out: Dict[str, Any] = dict(_SLOTS_BASE)
-            err = resp.get("error")
+            err = mresp.get("error")
             out["error"] = err if isinstance(err, str) else json.dumps(err)[:200]
             return out
         key = str(unit)
         parsed, new_state = parse_ninfer_metrics(
-            resp.get("data"), NINFER_STATE.get(key), time.time())
+            mresp.get("data"), NINFER_STATE.get(key), time.time(),
+            slots=sresp.get("data") if sresp.get("ok") else None)
         NINFER_STATE[key] = new_state
         return parsed
     resp = await http_json(f"http://127.0.0.1:{port}/metrics", headers=headers, timeout=ENGINE_METRICS_TIMEOUT)

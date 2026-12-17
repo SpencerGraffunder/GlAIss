@@ -111,7 +111,10 @@ trusted VPN network (in practice: Cloudflare Access on
   onto the same fold — each mapping verified against the engine's own rate
   gauges to the decimal — with the reused-token share restored from
   `ninfer:reused_prompt_tokens_total` so `prompt_read` stays the recomputed
-  count (Spec 2026-12-16). A live `tok_s` from the engine's `live` block wins over
+  count. The card's per-request fields ride along: `/slots` names the in-flight
+  prompt's TOTAL while busy (probe-verified == `usage.prompt_tokens`), and the
+  parser tracks the request boundary so `prefill · X%` and `generating · N
+  tokens` show for NInfer like every other engine (Spec 2026-12-16). A live `tok_s` from the engine's `live` block wins over
   the last finished request's average while it is generating. The Metrics chart
   plots decode and prefill on the same canvas: decode axis and label on the left,
   prefill axis and label on the right, each with its own scale.
