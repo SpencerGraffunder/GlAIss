@@ -323,4 +323,6 @@ Swept past sessions for GlAIss asks that never completed:
   (the engine's gauges are lifetime averages — honest fallback, misleading
   "now"); `since` is the floored process-start stamp from `uptime_seconds`, so
   a console restart keeps the run's identity and an engine restart
-  re-baselines. Status: shipping.
+  re-baselines. Status: shipped in `0094309` (deployed 2026-12-16 22:17;
+  verified live — Qwen 4 row: avg 189.3 dec / 6540.5 prefill over 39
+  measured requests, QFN's averages untouched).
