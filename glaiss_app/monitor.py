@@ -624,6 +624,16 @@ class Monitor:
             lt = load_times.get(row.get("unit") or "") or {}
             row["last_load_seconds"] = lt.get("seconds")
             row["last_load_at"] = lt.get("at")
+            # Live boot timer (Spec 2026-12-17): seconds since this unit's
+            # first `activating` sighting, non-null ONLY while the observer
+            # says it is still starting — the card's 'loading model' head
+            # wears it so a minutes-long QFN-class boot reads as work in
+            # progress, never as a hang to be killed.
+            ph = self.load_phases.get(row.get("unit") or "") or {}
+            row["boot_elapsed_seconds"] = (
+                round(load_now - float(ph["t0"]), 1)
+                if ph.get("phase") == "starting" and ph.get("t0") is not None
+                else None)
             if name == current_loaded_model:
                 row["decode_tps"] = decode_tps if decode_tps is not None else cached.get("decode_tps")
                 row["prefill_tps"] = prefill_tps if prefill_tps is not None else cached.get("prefill_tps")

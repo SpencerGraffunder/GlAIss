@@ -274,6 +274,26 @@ def test_first_card_says_loading_model_not_queued():
         "an engine load outranks the idle-engine prefill label"
 
 
+def test_booting_head_card_wears_a_live_elapsed_timer():
+    """Spec 2026-12-17: QFN-class engines stage tens of GB of experts into RAM
+    and boot for several minutes; a static 'loading model' label read as a hang
+    and working boots got killed mid-progress (every kill cancels the load, so
+    the model never came up). The head card must show how long the boot has
+    been running, and the monitor must supply it from the activating->ready
+    observer (the same one behind the 'last load' chip)."""
+    html, js = _html_and_js()
+    block = js.split("function activityBoxes")[1].split("function renderQueue")[0]
+    assert "boot_elapsed_seconds" in block, \
+        "the loading head card wears the monitor's live boot timer"
+    assert "fmtLoadDur" in block, "the timer formats like the last-load chip"
+    assert "not a hang" in block, \
+        "the card's title says the quiet part: minutes of booting is normal " \
+        "work, and restarting mid-boot cancels the in-flight load"
+    mon = (Path(__file__).resolve().parent / "glaiss_app" / "monitor.py").read_text()
+    assert "boot_elapsed_seconds" in mon, \
+        "the monitor computes boot_elapsed_seconds while a unit is starting"
+
+
 def test_row_status_says_loading_while_engine_boots():
     """Spec 2026-12-08: a model row must read `loading` while llama-swap
     reports its engine NOT-ready in /running — 'generating' claimed a

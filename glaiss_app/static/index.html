@@ -481,8 +481,13 @@ function activityBoxes(m) {
         status = 'processing';
         liveTitle = 'In a serving slot — the engine only reports live numbers for one of them.';
       } else if (isHead && boot.has(k)) {
-        status = 'loading model';
-        liveTitle = "This model's engine is starting up — its weights are loading. This request is next: it runs the moment the model is ready.";
+        // Spec 2026-12-17: a QFN-class engine stages tens of GB of experts
+        // into RAM and boots for MINUTES. With a static label the card read
+        // as a hang and working boots got killed (each kill cancels the
+        // load). Elapsed comes from the monitor's activating->ready observer.
+        const el = m && m.boot_elapsed_seconds != null ? +m.boot_elapsed_seconds : null;
+        status = 'loading model' + (el != null ? ' · ' + fmtLoadDur(el) : '');
+        liveTitle = "This model's engine is starting up" + (el != null ? ' — ' + fmtLoadDur(el) + ' elapsed' : '') + ". Slow-boot engines stage tens of GB of experts into RAM first, so several minutes here is normal work, not a hang. This request runs the moment the model is ready — restarting the unit or reloading now cancels the in-flight load.";
       } else if (isHead && es.loaded && k === loadedKey && !es.busy && engineOk) {
         status = 'prefill';
         liveTitle = 'The engine has taken this request and is reading its prompt; live numbers appear as soon as the engine reports them.';
