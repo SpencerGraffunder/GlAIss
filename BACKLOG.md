@@ -368,3 +368,21 @@ Swept past sessions for GlAIss asks that never completed:
   live_prompt_read climbed 0→49,152 in the engine's 8,192-token read blocks
   against live_prompt_total 57,088 == usage.prompt_tokens exactly, then the
   completed request's 52,992 landed in prompt_total/prompt_read; 104 tests).
+
+## 2026-12-17
+
+- **Quant-agnostic rename left door fallbacks stale** (found in the drift
+  audit behind "are the fixes deployed?"). The 2026-12-14 rule renamed the
+  live catalog entry to `Qwen 3.8 Flash Next` (config.yaml is the arbiter),
+  but the repo's `waitroom.py` still carried `FALLBACK_MODEL = "Qwen 3.8
+  Flash Next Q4"` — the deployed copy had that correction only as an
+  uncommitted in-place edit (the drift the installer silently overwrites) —
+  and `slot-watchdog.py` returned the dead `...Q4` name as its last-resort
+  fallback in BOTH repo and deployed copy, so a stickiness-chain miss there
+  targets a model that no longer exists. Supersedes the 2026-12-13 note that
+  the Q4 name was "still valid": the rename landed the next day. Both files
+  reconciled to the live name; suites green (console 106, door 163/163).
+  Also found: deployed `model_control.py` predates the llpc→mpu rename
+  (`C.LLPC_SWAP_TO` — deployed collectors export only `MPU_SWAP_TO`); the
+  repo copy is correct and syncs at the next `install.sh waitroom`. Status:
+  fixed in this commit; staging + door restart remain Spec's call.

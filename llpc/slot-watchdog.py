@@ -184,7 +184,7 @@ def wanted_model(key):
             return m
     except Exception:
         pass
-    return "Qwen 3.8 Flash Next Q4"
+    return "Qwen 3.8 Flash Next"
 
 
 def resume(key):

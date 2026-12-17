@@ -261,7 +261,7 @@ LASTMODEL_FILE = os.environ.get(
     "WAITROOM_LASTMODEL_FILE", "/home/graffunder/llama-swap/last-model")
 SWAP_DESIRED_FILE = os.environ.get(
     "SWAP_DESIRED_FILE", "/home/graffunder/.llama-swap/swap-desired")
-FALLBACK_MODEL = "Qwen 3.8 Flash Next Q4"
+FALLBACK_MODEL = "Qwen 3.8 Flash Next"
 STATE_TTL_S = 10.0          # cache for catalog / running lookups
 MODEL_SCAN = 262144         # bytes of body scanned for the "model" field
 FULL_PARSE_LIMIT = 8 * 1024 * 1024  # bodies below this get a full json parse
