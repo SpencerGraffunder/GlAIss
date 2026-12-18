@@ -409,8 +409,11 @@ def run(url: str, out: Path) -> int:
             check("cards fixed 320x52", all(c["w"] == 320 and c["h"] == 52 for c in all_cards),
                   str([(c["w"], c["h"]) for c in all_cards]))
             longs = [c for c in all_cards if "Abliterated" in c.get("nm_t", "")]
+            # The synthetic card plus the REAL Abliterated model (quant-agnostic
+            # rename 2026-12-14 means the live name carries "Abliterated" too —
+            # pin the synthetic's presence, then assert NONE of them clip).
             check("long model names shrink to fit, never clip",
-                  len(longs) == 1 and all(
+                  any(c["nm_t"].startswith("Playtest Model Ccissimax") for c in longs) and all(
                       c["nm_sw"] <= c["nm_cw"] + 1 and float(c["nm_fs"].rstrip("px")) <= 12
                       for c in longs),
                   str([[c["nm_t"], c["nm_sw"], c["nm_cw"], c["nm_fs"]] for c in longs])[:220])

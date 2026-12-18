@@ -30,6 +30,12 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **Playtest long-name check went red on main** — it hard-counted exactly ONE
+  queue card containing "Abliterated", but the quant-agnostic rename
+  (2026-12-14) made the REAL model name carry that word too, so the live
+  queue legitimately shows two. The guarded rule (long names shrink, never
+  clip) was passing for both cards. The check now pins the synthetic card's
+  presence and asserts NONE of the long names clip.
 - **Prefill percent now climbs immediately: seeded from the model's average
   prefill t/s** (Spec, issue #6, 2026-12-18) — Strata only publishes
   `prompt_read` at 12,800-token boundaries, so the live card sat percent-less
