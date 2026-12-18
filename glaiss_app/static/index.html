@@ -333,7 +333,10 @@ function engineSplit(m) {
            activeIdx: idx,
            liveTarget: busy && onLoaded.length
              ? (active > 1 ? onLoaded[active - 1] : onLoaded[0]) : -1,
-           engineQueued: Math.max(0, reqs.length - idx.length) };
+           engineQueued: Math.max(0, reqs.length - idx.length),
+           // Switch probes (issue #2) are engine work without a user card;
+           // the tiles must not count a probe as somebody waiting.
+           queuedProbes: reqs.filter((r, i) => r.probe && !idx.includes(i)).length };
 }
 
 // ---- 10 Hz live extrapolation (Spec 2026-11-26) ------------------------------
@@ -456,12 +459,18 @@ function activityBoxes(m) {
     const engineOk = (((state.data || {}).collectors || {}).engine || {}).ok === true;
     const headIdx = {};
     reqs.forEach((r, i) => {
+      if (r.probe) return;   // the switch probe is machinery, not traffic (issue #2)
       const k = modelKey(r.model || m.active);
       const cur = headIdx[k];
       if (cur === undefined
           || (+reqs[i].since_s || 0) > (+reqs[cur].since_s || 0)) headIdx[k] = i;
     });
+    // The engine's live block may describe the switch probe — its numbers
+    // belong to NO user card (issue #2): hide rather than mis-attribute.
+    const liveT = (es.liveTarget >= 0 && reqs[es.liveTarget] && reqs[es.liveTarget].probe)
+      ? -1 : es.liveTarget;
     reqs.forEach((r, i) => {
+      if (r.probe) return;   // no card for the internal swap probe (issue #2)
       // Cards split by what the ENGINE said (engineSplit): requests in a
       // serving slot keep the active border; requests waiting their turn are
       // `queued` (behind) or `loading model` (the one the engine is starting
@@ -472,7 +481,7 @@ function activityBoxes(m) {
       let status = 'queued', liveTitle = '';
       const k = modelKey(r.model || m.active);
       const isHead = headIdx[k] === i;
-      if (i === es.liveTarget) {
+      if (i === liveT) {
         // Same extrapolator the 100 ms ticker uses, so the 1 s rebuild never
         // jumps the numbers backwards.
         const ls = liveStatus();
@@ -501,12 +510,13 @@ function activityBoxes(m) {
       const tSpan = r.since_s == null ? '' : (isActive
         ? `<span title="Time since the engine picked it up (prompt processing + generation)">running <b>${fmt(r.since_s,'s')}</b></span>`
         : `<span title="Time this request has waited for a serving slot at the engine (door queue + engine queue)">waiting <b>${fmt((+r.waited_s||0)+(+r.since_s||0),'s')}</b></span>`);
-      b.innerHTML=`<div class="a"><b>${esc(r.model || m.active)}</b><span class="small st${i === es.liveTarget ? ' live' : ''}" title="${esc(liveTitle)}">${esc(status)}</span></div>`
-        +`<div class="m">${tSpan}${promptSpan(i === es.liveTarget, r.prompt_tokens_est)}</div>`;
+      b.innerHTML=`<div class="a"><b>${esc(r.model || m.active)}</b><span class="small st${i === liveT ? ' live' : ''}" title="${esc(liveTitle)}">${esc(status)}</span></div>`
+        +`<div class="m">${tSpan}${promptSpan(i === liveT, r.prompt_tokens_est)}</div>`;
       boxes.push(b);
     });
   }
   (m?.held_requests||[]).forEach(h => {
+    if (h.probe) return;   // a parked switch probe is not user traffic (issue #2)
     // Held at the DOOR — a hysteresis park or an engine-down wait. These never
     // reached the door's request queue, so before the door published them they
     // were invisible (Spec 2026-12-05: a request in the queue must show even
@@ -521,10 +531,23 @@ function activityBoxes(m) {
       + `<div class="m"><span>waiting <b>${fmt(h.waited_s,'s')}</b></span>${promptSpan(null, h.prompt_tokens_est)}</div>`;
     boxes.push(b);
   });
+  const bootW = bootingModels(m);
+  const headW = {};
+  (m?.waiting || []).forEach(w => {
+    // First visible request naming each booting model reads 'loading model'
+    // (issue #2): while the internal probe holds the slot, the USER's request
+    // is the first card that asked for this load.
+    if (w.probe || w.virtual || w.blocked) return;
+    const k = modelKey(w.model);
+    if (bootW.has(k) && headW[k] === undefined) headW[k] = w;
+  });
   (m?.waiting||[]).forEach(w => {
+    if (w.probe) return;   // a queued switch probe is not user traffic (issue #2)
     const b = document.createElement('div');
     b.className = 'qbox ' + (w.blocked ? 'blocked' : 'queued');
-    const reason = w.blocked ? blockedReason(w.model, m) : 'waiting';
+    const reason = w.blocked ? blockedReason(w.model, m)
+      : (!w.virtual && !w.blocked && bootW.has(modelKey(w.model))
+         && headW[modelKey(w.model)] === w ? 'loading model' : 'waiting');
     const vtip = w.virtual ? 'GlAIss rides whichever model is loaded when it reaches the front of the queue — it never triggers a switch.' : '';
     const btip = 'This model cannot load right now (its On demand switch is off or the clock is outside its enabled window). The request waits here and runs on its own the moment the model is allowed again.';
     b.innerHTML = `<div class="a"><b>${esc(w.virtual || w.model)}</b><span class="small st" title="${esc(w.blocked ? btip : vtip)}">${esc(reason)}</span></div>`
@@ -614,7 +637,9 @@ function renderMonitor(d) {
   const es = engineSplit(m);
   $('stat-busy').textContent = es.activeIdx.length;
   $('stat-busy').className = 'value ' + (es.activeIdx.length > 0 ? 'v-accent' : '');
-  $('stat-wait').textContent = (m.waiting || []).length + (m.held_requests || []).length + es.engineQueued;
+  $('stat-wait').textContent = (m.waiting || []).filter(w => !w.probe).length
+    + (m.held_requests || []).filter(h => !h.probe).length
+    + Math.max(0, es.engineQueued - (es.queuedProbes || 0));
   // Kept for the Metrics tab's "tps now" readout (the top-bar tiles are gone).
   if (s.prefill_tps != null) state.lastPrefill = s.prefill_tps;
   if (s.decode_tps != null) state.lastDecode = s.decode_tps;
@@ -656,7 +681,7 @@ function renderCurrent(d) {
 function fmtLoadDur(s){ if (s==null) return '—'; if (s<60) return Math.round(s)+'s'; const m=Math.floor(s/60); const rs=Math.round(s%60); return m+'m'+String(rs).padStart(2,'0')+'s'; }
 function loadTimeText(x){
   const t = x.last_load_at ? new Date(x.last_load_at*1000).toLocaleTimeString() : '';
-  return `<span class="small" title="${x.last_load_at?'Watched load at '+t:'The console records a load from the moment the unit starts to the moment the engine is ready to prefill.'}">last load ${fmtLoadDur(x.last_load_seconds)}</span>`;
+  return `<span class="small" title="${x.last_load_at?'Watched load at '+t:'The console measures a load from the moment the unit starts to the moment the engine starts processing its first prompt.'}">last load ${fmtLoadDur(x.last_load_seconds)}</span>`;
 }
 
 function modelActions(x){ const dis=x.unlisted?'disabled':'';
