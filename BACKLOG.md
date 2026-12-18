@@ -30,6 +30,21 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **The Unload button could lie: API stop failed, WARN in the log, engine
+  kept serving** (Spec, issue #4, 2026-12-18) — the job trusted llama-swap's
+  `/api/models/unload` alone, and that teardown died with `stop signal failed:
+  exit status 1` (strata-swift, 2026-12-15 13:07) while the job moved on. The
+  job now *proves* the unload: polite API first, then the unit's own systemd
+  state; if the unit is still up it runs `sudo systemctl stop <unit>` (mpu
+  sudoers allows it) and waits for `inactive`/`failed`. A unit that stays up
+  FAILS the job with what both paths said — never a silent green. Row truth
+  gained the same arbiter: after the last engine stops, `/running` is empty
+  (not proof), so `inactive` on the model's unit now flips the row to
+  `unloaded` by itself; `unknown`/no-word keeps the door's answer. Job
+  deadline raised 180s → 330s so the honest settle-poll is never reaped as
+  stale. Status: shipped (nightly agent) — door units untouched; glaiss
+  restart is Spec's call.
+
 - **The outgoing model stayed `loaded` through a handoff** (Spec, issue #9,
   2026-12-18) — the slot holds one engine: when B starts loading llama-swap
   has already stopped A's, but the row truth came from the door's
