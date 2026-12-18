@@ -414,6 +414,51 @@ class ControlManager:
         await self.monitor.refresh_now(force=True)
 
 
+def crash_autoload_decision(models: List[Dict[str, Any]], candidates: List[Optional[str]],
+                            manual: Optional[Dict[str, Any]], now: float,
+                            tried: Optional[Dict[str, Any]],
+                            active_job_models: set,
+                            cooldown_s: float = 180.0) -> Optional[str]:
+    """Issue #8: a crashed engine recovers by reloading the most recently
+    loaded model. Returns the catalog NAME to auto-reload, or None (badge
+    only). `candidates` is preference order: the model the box believed it
+    was serving, the locked model, then the door's last-model file.
+
+    Operator intent wins over recovery: an explicit Unload (the 24 h hold
+    the Unload button writes, `updated_by == glaiss:unload`) suppresses the
+    auto-load; so does that model's own on-demand/schedule gating, an active
+    control job, or a recent attempt (cooldown — a crash loop must not
+    hammer the engine)."""
+    hold_until = (manual or {}).get("suppress_backstops_until")
+    unload_hold = bool(
+        manual and manual.get("mode") == "manual"
+        and (manual.get("updated_by") or "") == "glaiss:unload"
+        and (hold_until is None or float(hold_until or 0) > now))
+    if unload_hold:
+        return None
+    rows = {state._normalize_model(m.get("name") or ""): m for m in models}
+    for name in candidates:
+        if not name:
+            continue
+        row = rows.get(state._normalize_model(name))
+        if row is None:
+            continue                      # that signal names nothing in the catalog
+        if not row.get("crashed"):
+            # The most recent intent is HEALTHY (or merely unloaded) — there
+            # is nothing to recover. Another model's crashed badge (a parked
+            # engine that died while booting) must NOT pull the slot.
+            return None
+        if row.get("on_demand") is False or row.get("allowed_now") is False:
+            return None
+        if name in active_job_models or row.get("name") in active_job_models:
+            return None
+        unit = row.get("unit")
+        if tried and tried.get("unit") == unit and (now - float(tried.get("at") or 0)) < cooldown_s:
+            return None
+        return row.get("name")
+    return None
+
+
 class Monitor:
     def proxy_endpoint(self) -> Optional[str]:
         """LAN ip:port of the door, for the top-bar chip (Spec 2026-12-05:
@@ -444,6 +489,11 @@ class Monitor:
         self.last_refresh = 0.0
         self.last_refresh_error: Optional[str] = None
         self.load_phases: Dict[str, Dict[str, Any]] = {}
+        # Issue #8: {"unit","at"} of the last crash auto-reload attempt (one
+        # attempt per crash episode; a NEW crash of the same unit after the
+        # cooldown may try again), plus the last decision for the debug view.
+        self._crash_autoload: Optional[Dict[str, Any]] = None
+        self.crash_autoload_last: Optional[Dict[str, Any]] = None
         self.running = False
 
     def hub(self):
@@ -576,6 +626,31 @@ class Monitor:
                 "schedule": schedule_windows.get(name),
                 "visible_in_picker": not bool(m.get("unlisted")),
             })
+
+        # Issue #8: an engine unit that died on its own (systemd 'failed') is
+        # a CRASH, not an unload — the row must say so, and the box recovers
+        # by reloading the most recently loaded model unless the operator
+        # said otherwise (Unload hold, on-demand/schedule gating).
+        crash_states = await C.unit_active_states([str(r.get("unit") or "") for r in models])
+        for row in models:
+            row["crashed"] = crash_states.get(row.get("unit") or "") == "failed"
+        _candidates = [current_loaded_model,
+                       (lock or {}).get("model") if lock else None,
+                       (waitroom.get("last_model")
+                        or C.read_text_file(C.DEFAULT_LASTMODEL_FILE) or "").strip() or None]
+        _busy = {j.model for j in self.control.jobs.values()
+                 if j.status in ("queued", "running") and j.action in ("load", "unload")}
+        _target = crash_autoload_decision(models, [c for c in _candidates if c],
+                                          manual, time.time(), self._crash_autoload, _busy)
+        if _target:
+            _unit = next((r.get("unit") for r in models if r.get("name") == _target), _target)
+            self._crash_autoload = {"unit": _unit, "at": time.time()}
+            res = await self.control.load(_target)
+            err = (res or {}).get("error") if isinstance(res, dict) else None
+            self.crash_autoload_last = {
+                "model": _target, "at": time.time(),
+                "result": "error" if err else "load_started",
+                "detail": (err or {}).get("message") if isinstance(err, dict) else (err or None)}
 
         # Token speed comes from the engine itself. The console is not in the
         # request path (the waitroom door is the only proxy), so this is the only
@@ -755,7 +830,8 @@ class Monitor:
             "comfy": comfy,
             "stt": stt,
             "door_traffic": self.traffic.summary(),
-            "control": {"jobs": [j.as_dict() for j in sorted(self.control.jobs.values(), key=lambda x: x.created_at, reverse=True)[:30]]},
+            "control": {"jobs": [j.as_dict() for j in sorted(self.control.jobs.values(), key=lambda x: x.created_at, reverse=True)[:30]],
+                        "crash_autoload": self.crash_autoload_last},
             "config": {
                 "waitroom_url": C.WAITROOM_URL,
                 "llama_swap_url": C.LLAMA_SWAP_URL,

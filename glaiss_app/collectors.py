@@ -1003,6 +1003,18 @@ def unit_cgroup_pids(control_group: Optional[str]) -> List[int]:
         return []
 
 
+async def unit_active_states(units: List[str]) -> Dict[str, str]:
+    """ActiveState per unit, one parallel systemctl pass.
+
+    'failed' is the crash signal (issue #8): the engine unit died on its own
+    — an exit the operator did not ask for. 'inactive' just means unloaded,
+    'activating' is booting; neither is a crash.
+    """
+    uniq = [u for u in dict.fromkeys(units or []) if u]
+    shows = await asyncio.gather(*(systemctl_show(u) for u in uniq))
+    return {u: (s.get("ActiveState") or "unknown") for u, s in zip(uniq, shows)}
+
+
 def find_process_pids_by_comm(comm: str, parent_unit: Optional[str] = None) -> List[int]:
     pids = []
     for proc in Path("/proc").iterdir():

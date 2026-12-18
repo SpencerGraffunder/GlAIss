@@ -434,7 +434,7 @@ def test_honest_state_words_no_parked_and_loaded_together():
     small text), disabled (was 'parked'). The old words stay dead."""
     html, js = _html_and_js()
     for word in ("unloading", "loading", "prefill", "generating", "loaded",
-                 "unloaded", "disabled"):
+                 "unloaded", "disabled", "crashed"):
         assert word in js, f"modelRowStatus must be able to say '{word}'"
     for old in ("badge('parked'", "badge('working'", "badge('processing prompt'",
                 "window closed"):
@@ -448,6 +448,7 @@ def test_model_status_colors_disabled_red_unloaded_yellow():
     color per case."""
     _, js = _html_and_js()
     assert "badge('disabled','error')" in js, "disabled wears the red badge"
+    assert "badge('crashed','error')" in js, "crashed wears the red badge (issue #8)"
     assert "badge('unloaded','locked')" in js, "unloaded wears the yellow badge"
     for word in ("loading", "prefill", "generating", "loaded", "unloading"):
         assert f"badge('{word}','loaded')" in js, f"'{word}' stays green"

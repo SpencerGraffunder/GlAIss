@@ -699,6 +699,10 @@ function modelRowStatus(x, d) {
     if (job.action==='load') return badge('loading','loaded');
     return badge(job.action,'');
   }
+  // Issue #8: the engine unit exited on its own (systemd failed). That is a
+  // CRASH — visibly red, and the monitor auto-reloads the most recently
+  // loaded model unless the operator explicitly unloaded it.
+  if (x.crashed) return badge('crashed','error');
   // llama-swap lists a model in /running with a NON-ready state while it is
   // starting that engine (weights streaming). A row for a booting model is
   // LOADING — not 'generating', which claimed a prefillable engine (Spec
@@ -782,7 +786,7 @@ function renderModels(d){
   // only re-render when something in it actually changed. Speeds change every
   // poll, so they refresh in place (updateSpeedCells) instead of joining the
   // signature.
-  const sig=JSON.stringify([rows.map(x=>[x.name,x.loaded,!!x.locked,x.on_demand!==false,x.allowed_now!==false,!!x.unlisted,x.unit,x.port,x.current_version,modelRowStatus(x,d),JSON.stringify(x.schedule||null)]),warn.classList.contains('show')]);
+  const sig=JSON.stringify([rows.map(x=>[x.name,x.loaded,!!x.locked,x.on_demand!==false,x.allowed_now!==false,!!x.unlisted,x.unit,x.port,x.current_version,!!x.crashed,modelRowStatus(x,d),JSON.stringify(x.schedule||null)]),warn.classList.contains('show')]);
   if (sig===state.modelsSig) { updateSpeedCells(rows); return; }
   state.modelsSig=sig;
   $('models-body').innerHTML=rows.map((x,i)=>{
