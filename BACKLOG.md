@@ -30,6 +30,19 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **Logs tab: every row said "unknown" and sudo rows leaked the operator
+  user** (Spec, issue #7, 2026-12-18) — the collector read `UNIT`/
+  `SYSTEMD_UNIT`/`COMM`, but journalctl `-o json` carries `_SYSTEMD_UNIT` and
+  `_COMM`; on the live journal `SYSTEMD_UNIT` exists in **zero** records, so
+  every row fell through to the "unknown" placeholder and the llama-server
+  comm-routing never fired either. Rows now label their real service (suffix
+  stripped, display aliases kept) or ship an empty label — the placeholder is
+  banned by contract. sudo rows become `sudo: <COMMAND>` with the `<user> :`
+  prefix and TTY/PWD/USER preamble gone, and pam session open/close chatter is
+  dropped at the ring. `test_journal_labels.py` + a Logs-tab hygiene check in
+  the playtest pin it. Status: shipped (nightly agent) —
+  `install.sh waitroom --no-restart` not needed (console-side only); glaiss
+  restart is Spec's call.
 - **Model loads grew a card of their own — the switch probe is now invisible
   (issue #2)** (Spec, 2026-12-15; fixed 2026-12-18) — the queue strip showed a
   card for the booting engine itself. The card was the door's OWN machinery:
