@@ -22,6 +22,13 @@ def make_monitor(tmp_path: Path, monkeypatch):
                  "DEFAULT_LOAD_TIMES_FILE"):
         monkeypatch.setattr(state, attr, tmp_path / attr.lower())
     c = ConsoleLike()
+    # Hermetic default (issue #4 unit-state gate): `systemctl show` on a
+    # fixture unit name answers like real systemd for missing units
+    # ('inactive'), which would silently demote loaded rows. Tests that care
+    # override this; here the unit word stays neutral (active).
+    async def _active_run_cmd(cmd, timeout=5.0, text=True):
+        return 0, "active\n", ""
+    monkeypatch.setattr(collectors, "run_cmd", _active_run_cmd)
     monitor.install(c)
     m = c.app.state.glaiss_monitor
     m.registry_models = [
@@ -534,3 +541,177 @@ def test_wall_power_estimate_is_calibrated_and_carried_everywhere():
                       "system_power_ac_w": monitor.estimate_wall_power(30.0)}})
     assert h.samples[-1]["system_power_ac_w"] == 158.0, \
         "the power chart plots the wall estimate, not the raw sensor sum"
+
+
+def test_outgoing_row_unloads_the_moment_another_engine_is_booting(tmp_path, monkeypatch):
+    """Issue #9 (2026-12-18): the GPU slot holds one engine. When B starts
+    loading, llama-swap has ALREADY stopped A's engine, but the door's
+    last-served names A for the whole boot — A's row claimed `loaded` over a
+    dead engine. The /running view is the arbiter; its absence (unreachable
+    or still empty — fresh boot / manual start) never falses the door."""
+    _, m = make_monitor(tmp_path, monkeypatch)
+
+    async def fake_waitroom():
+        return {"loaded_model": "Text A", "active": None, "inflight": 0, "waiting": []}
+
+    async def fake_running():
+        return {"running": [{"model": "Media B", "state": "booting"}]}, None
+
+    async def fake_registry():
+        return m.registry_models, None
+
+    async def fake_engine(port, key=None, unit=None):
+        return {"ok": False, "error": "engine is not up", "decode_tps": None,
+                "prefill_tps": None}
+
+    monkeypatch.setattr(collectors, "registry_models", fake_registry)
+    monkeypatch.setattr(collectors, "waitroom_snapshot", fake_waitroom)
+    monkeypatch.setattr(collectors, "llama_swap_running", fake_running)
+    monkeypatch.setattr(collectors, "engine_metrics", fake_engine)
+
+    snap = asyncio.run(m.snapshot())
+    rows = {r["name"]: r for r in snap["models"]}
+    assert rows["Text A"]["loaded"] is False, \
+        "the outgoing model still claims loaded while its engine is stopped"
+    assert rows["Media B"]["loaded"] is False, "a booting engine is not loaded yet"
+
+    # Unreachable /running must NOT lie the other way (door's word survives).
+    async def dead_running():
+        return None, "connection refused"
+    monkeypatch.setattr(collectors, "llama_swap_running", dead_running)
+
+    async def unknown_run_cmd(cmd, timeout=5.0, text=True):
+        return 0, "unknown\n", ""
+    monkeypatch.setattr(collectors, "run_cmd", unknown_run_cmd)
+    rows = {r["name"]: r for r in asyncio.run(m.snapshot())["models"]}
+    assert rows["Text A"]["loaded"] is True
+
+    # Empty running list (fresh boot / manual systemd start) is not proof of
+    # absence either.
+    async def empty_running():
+        return {"running": []}, None
+    monkeypatch.setattr(collectors, "llama_swap_running", empty_running)
+    rows = {r["name"]: r for r in asyncio.run(m.snapshot())["models"]}
+    assert rows["Text A"]["loaded"] is True
+
+    # Name matching is modelKey-exact: spacing/case of the engine's string
+    # must not resurrect a dead row.
+    async def oddcase_running():
+        return {"running": [{"model": " media  b ", "state": "booting"}]}, None
+    monkeypatch.setattr(collectors, "llama_swap_running", oddcase_running)
+    rows = {r["name"]: r for r in asyncio.run(m.snapshot())["models"]}
+    assert rows["Text A"]["loaded"] is False
+
+
+def test_unload_falls_back_to_direct_stop_and_proves_the_unit_down(tmp_path, monkeypatch):
+    """Issue #4 (2026-12-18): llama-swap's polite teardown can die
+    (`stop signal failed: exit status 1`, strata-swift 2026-12-15). The
+    Unload button must still deliver: API first, then the unit's own state,
+    then a direct systemctl stop, and the job only succeeds once the unit is
+    actually down."""
+    import glaiss_app.monitor as M
+    _, m = make_monitor(tmp_path, monkeypatch)
+    calls = []
+
+    async def fake_http_json(url, headers=None, timeout=None, method=None):
+        calls.append(("api", url))
+        return {"ok": False, "error": "502 stop signal failed: exit status 1"}
+
+    seq = {"n": 0}
+
+    async def fake_run_cmd(cmd, timeout=5.0, text=True):
+        calls.append(tuple(cmd))
+        if cmd[:2] == ["sudo", "systemctl"]:
+            return 0, "", ""
+        seq["n"] += 1
+        return 0, {1: "active", 2: "deactivating"}.get(seq["n"], "inactive") + "\n", ""
+
+    async def fake_waitroom():
+        return {"loaded_model": "Text A", "inflight_requests": [], "waiting": []}
+
+    real_sleep = asyncio.sleep
+    async def fast_sleep(s, *a, **k):
+        await real_sleep(0)
+    monkeypatch.setattr(M.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(collectors, "http_json", fake_http_json)
+    monkeypatch.setattr(collectors, "run_cmd", fake_run_cmd)
+    monkeypatch.setattr(collectors, "waitroom_snapshot", fake_waitroom)
+
+    async def scenario():
+        res = await m.control.unload("Text A")
+        for _ in range(2000):
+            if not m.control.active():
+                break
+            await real_sleep(0.002)
+        return res
+    res = asyncio.run(scenario())
+    job = m.control.jobs[res["job"]["id"]]
+    assert job.status == "succeeded", f"{job.status}: {job.error}"
+    assert ("sudo", "systemctl", "stop", "unit-a") in calls, \
+        "the direct fallback stop never ran after the API stop failed"
+    assert job.detail.get("direct_stop_rc") == 0
+    assert job.detail.get("unit_state") == "inactive"
+
+    # A unit that stays up must FAIL the job — never a silent green.
+    seq["n"] = 0
+
+    async def always_up(cmd, timeout=5.0, text=True):
+        calls.append(tuple(cmd))
+        if cmd[:2] == ["sudo", "systemctl"]:
+            return 1, "", "Job for unit-a.service canceled."
+        return 0, "active\n", ""
+    monkeypatch.setattr(collectors, "run_cmd", always_up)
+
+    async def scenario2():
+        res2 = await m.control.unload("Media B")
+        for _ in range(4000):
+            if not m.control.active():
+                break
+            await real_sleep(0.002)
+        return res2
+    res2 = asyncio.run(scenario2())
+    job2 = m.control.jobs[res2["job"]["id"]]
+    assert job2.status == "failed", "unload returned green while the unit stayed up"
+    assert "unit-b" in (job2.error or "") and "active" in (job2.error or "")
+
+
+def test_finished_unload_flips_row_even_when_running_view_goes_empty(tmp_path, monkeypatch):
+    """Issue #4 (2026-12-18): after the LAST engine stops, /running is empty
+    and the engine-view rule stays silent (empty != proof). The unit's
+    systemd state is then the arbiter: `inactive` must flip the row to
+    unloaded; `unknown` (unit simply not found) must not lie."""
+    _, m = make_monitor(tmp_path, monkeypatch)
+
+    async def fake_waitroom():
+        return {"loaded_model": "Text A", "active": None, "inflight": 0, "waiting": []}
+
+    async def empty_running():
+        return {"running": []}, None
+
+    async def fake_registry():
+        return m.registry_models, None
+
+    async def fake_engine(port, key=None, unit=None):
+        return {"ok": False, "error": "down", "decode_tps": None, "prefill_tps": None}
+
+    state = {"v": "inactive"}
+
+    async def fake_run_cmd(cmd, timeout=5.0, text=True):
+        return 0, state["v"] + "\n", ""
+
+    monkeypatch.setattr(collectors, "registry_models", fake_registry)
+    monkeypatch.setattr(collectors, "waitroom_snapshot", fake_waitroom)
+    monkeypatch.setattr(collectors, "llama_swap_running", empty_running)
+    monkeypatch.setattr(collectors, "engine_metrics", fake_engine)
+    monkeypatch.setattr(collectors, "run_cmd", fake_run_cmd)
+
+    rows = {r["name"]: r for r in asyncio.run(m.snapshot())["models"]}
+    assert rows["Text A"]["loaded"] is False, "unit is down but the row still claims loaded"
+
+    state["v"] = "active"
+    rows = {r["name"]: r for r in asyncio.run(m.snapshot())["models"]}
+    assert rows["Text A"]["loaded"] is True, "an active unit with an empty /running is the manual-start case"
+
+    state["v"] = "unknown"
+    rows = {r["name"]: r for r in asyncio.run(m.snapshot())["models"]}
+    assert rows["Text A"]["loaded"] is True, "no trustworthy word must leave the door's answer alone"

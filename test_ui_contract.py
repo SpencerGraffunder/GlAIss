@@ -243,9 +243,10 @@ def test_running_card_shows_live_prompt_progress_then_generation_count():
         "works on it, never a separate door-wait line"
     assert "request <b>" not in block and "req_id" not in block, \
         "Spec 2026-12-01: no 'request N' labels and no ids on the cards"
-    assert "promptSpan(i === es.liveTarget" in block, \
+    assert "promptSpan(i === liveT" in block, \
         "the engine's MEASURED prompt numbers go on the live card ONLY — " \
-        "before this every card echoed them and they all moved together"
+        "before this every card echoed them and they all moved together " \
+        "(liveT = liveTarget, probe-guarded per issue #2)"
     waiting_block = js.split("(m?.waiting||[]).forEach")[1].split("});")[0]
     assert "waiting <b>" in waiting_block, "door-queue cards count their wait as 'waiting x' (Spec 2026-12-01)"
 
@@ -272,6 +273,36 @@ def test_first_card_says_loading_model_not_queued():
         "the engine's live block is readable (collectors.engine.ok)"
     assert block.index("boot.has(k)") < block.index("k === loadedKey"), \
         "an engine load outranks the idle-engine prefill label"
+
+
+def test_queue_strip_never_grows_model_load_or_unload_cards():
+    """Spec 2026-12-15 (issue #2): loading or unloading a model must NEVER
+    grow a queue card of its own. The only 'loading' signal stays the first
+    card of the REAL requests that asked for that model. The card the strip
+    used to grow is the door's switch probe — swap-to.sh's canned turn that
+    the console's Load button runs: it is machinery, so the door TAGS it and
+    the console hides it in every lane (inflight, held, waiting)."""
+    html, js = _html_and_js()
+    block = js.split("function activityBoxes")[1].split("function renderQueue")[0]
+    assert "if (r.probe) return;" in block and "if (h.probe) return;" in block \
+        and "if (w.probe) return;" in block, \
+        "the switch probe grows no card in any queue lane"
+    assert block.index("if (r.probe) return;") < block.index("const k = modelKey"), \
+        "the probe is skipped BEFORE head-of-queue is computed — it must " \
+        "never steal the 'loading model' label from the user's request"
+    assert "reqs[es.liveTarget].probe" in block, \
+        "live engine numbers that describe the probe attach to NO card"
+    assert "headW" in block and "'loading model' : 'waiting'" in block, \
+        "while the probe holds the booting slot, the first WAITING user " \
+        "request naming the model reads 'loading model'"
+    split = js.split("function engineSplit")[1].split("function anchorLive")[0]
+    assert "queuedProbes" in split, \
+        "engine-queued count subtracts probe work so the tiles stay honest"
+    door = (Path(__file__).resolve().parent / "llpc" / "waitroom.py").read_text()
+    assert "def is_swap_probe" in door, \
+        "the door itself identifies the switch probe (single source of truth)"
+    assert door.count('"probe": bool(e.get("probe"))') >= 3, \
+        "inflight, waiting and held snapshots all carry the probe tag"
 
 
 def test_booting_head_card_wears_a_live_elapsed_timer():
@@ -317,8 +348,10 @@ def test_top_bar_counts_engine_state_not_door_admission():
     html, js = _html_and_js()
     assert "$('stat-busy').textContent = es.activeIdx.length;" in js, \
         "generating tile = requests in an engine serving slot"
-    assert "$('stat-wait').textContent = (m.waiting || []).length + (m.held_requests || []).length + es.engineQueued;" in js, \
-        "waiting tile = door-held (swap parks + engine-down waits) PLUS admitted-but-engine-queued"
+    assert ("$('stat-wait').textContent = (m.waiting || []).filter(w => !w.probe).length" in js
+            and "es.engineQueued - (es.queuedProbes || 0)" in js), \
+        "waiting tile = door-held (swap parks + engine-down waits) PLUS " \
+        "admitted-but-engine-queued — and the internal switch probe counts as nobody (issue #2)"
     split = js.split("function engineSplit")[1].split("function anchorLive")[0]
     assert "reqs.length - idx.length" in split, \
         "engine-queued = every admitted request without a slot, load-waiters included"
@@ -657,3 +690,22 @@ def test_post_avoids_the_cors_preflight():
         "post() must send a simple media type so no preflight is triggered"
     assert "application/json" not in js, \
         "a JSON media type re-introduces the preflight that Access bounces"
+
+
+def test_log_rows_carry_a_real_service_or_no_label():
+    """Issue #7 (2026-12-18, Spec): the Logs tab labeled every line 'unknown'
+    (the collector read a journal field that journalctl never emits) and showed
+    the sudo user field. Rows now name the real service or ship an empty
+    label — the word 'unknown' as a placeholder is banned from the renderer,
+    and the backend module must read _SYSTEMD_UNIT (the field that exists)."""
+    html, js = _html_and_js()
+    log_row = js[js.index("d.logs.map("):js.index("d.logs.map(") + 600]
+    assert "(x.unit||[]).join(',')" in log_row, \
+        "the unit column renders exactly what the ring labeled"
+    assert "unknown" not in log_row, \
+        "'unknown' placeholder is back — rows ship an empty label instead"
+    journal = (STATIC.parent.parent / "journal.py").read_text()
+    assert "_SYSTEMD_UNIT" in journal, \
+        "journalctl -o json names the unit _SYSTEMD_UNIT; reading UNIT alone " \
+        "silently labels everything unknown (live-journal confirmed 2026-12-18)"
+    assert '"graffunder"' not in journal

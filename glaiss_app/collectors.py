@@ -529,24 +529,32 @@ def note_unit_load_phase(phases: Dict[str, Dict[str, Any]], unit: str,
     """One step of the load-time observer; returns seconds on completion.
 
     Observed load time = the unit's first ``activating`` sighting to the
-    moment the ENGINE behind it is ready to prefill (Spec 2026-12-05: count
-    from the systemctl start call to the first prompt it can serve — the unit
-    alone flips ``active`` in seconds while the weights are still loading, so
-    the old activating→active number read "a few seconds" for a ~1 min load).
-    ``ready_now``: None = legacy completion on ``active`` (pure-unit callers
-    and the old tests); True/False = complete only once the model shows up
-    READY in llama-swap's /running view. ``phases`` is the persistent
+    moment the engine starts processing its FIRST PROMPT (Spec, issues #1
+    and #5: "from load button clicked to starting prompt processing").
+    The engine being READY in llama-swap's /running view is no longer the
+    end of the clock — it only ends the ``starting`` (boot) phase; the
+    clock keeps running until ``complete_load_on_prompt`` sees the engine
+    reading a prompt.
+    ``ready_now``: None = legacy completion on ``active`` (pure-unit
+    callers and the old tests); True = weights are up (phase ``ready``,
+    clock still open); False = still booting. ``phases`` is the persistent
     per-unit observer state (kept by the monitor). The 2 s poll quantum is
     far below minute-scale model loads, so the measurement is honest to
     within a poll.
     """
     cur = phases.get(unit) or {}
     if state == "active":
-        if cur.get("phase") == "starting":
+        if cur.get("phase") in ("starting", "ready"):
             if ready_now is False:
                 return None             # unit up; engine weights still loading
-            phases[unit] = {"phase": "loaded", "t0": now}
-            return max(0.0, now - float(cur.get("t0") or now))
+            if ready_now is None:
+                # Legacy pure-unit callers: old activating->active semantics.
+                phases[unit] = {"phase": "loaded", "t0": now}
+                return max(0.0, now - float(cur.get("t0") or now))
+            # Weights up; keep t0 so the clock can close on first prompt.
+            if cur.get("phase") == "starting":
+                phases[unit] = {"phase": "ready", "t0": cur.get("t0", now)}
+            return None
         phases.setdefault(unit, {"phase": "loaded", "t0": now})
         return None
     if state == "activating":
@@ -555,6 +563,26 @@ def note_unit_load_phase(phases: Dict[str, Dict[str, Any]], unit: str,
         return None
     phases[unit] = {"phase": "off", "t0": now}
     return None
+
+
+def complete_load_on_prompt(phases: Dict[str, Dict[str, Any]], unit: str,
+                            prompt_now: bool, now: float) -> Optional[float]:
+    """Close the load clock when the engine starts processing a prompt.
+
+    While the observer says the load is in flight (``starting`` = weights
+    still up-loading, or ``ready`` = engine up but no prompt seen yet),
+    the FIRST sighting of the engine working on a prompt is the end of
+    the measured load (issues #1/#5). Returns seconds (start->first
+    prompt) exactly once per load; a load that never gets traffic records
+    nothing until its first request arrives.
+    """
+    if not prompt_now:
+        return None
+    cur = phases.get(unit) or {}
+    if cur.get("phase") not in ("starting", "ready"):
+        return None
+    phases[unit] = {"phase": "loaded", "t0": now}
+    return max(0.0, now - float(cur.get("t0") or now))
 
 
 _LAN_IP: Optional[str] = None

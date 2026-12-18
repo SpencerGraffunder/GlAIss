@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections import deque
 from typing import Any, Dict, List, Optional
@@ -23,6 +24,51 @@ DISPLAY_FOR_UNIT = {
     "comfyui": "comfy-ui",
     "xolotl-dsv41": "xolotl-dsv41.service",
 }
+
+# Issue #7 (2026-12-18): sudo re-logs its invoking user and a PWD/USER preamble
+# into every command line it runs ("<user> : TTY=… ; PWD=*** ; USER=root ;
+# COMMAND=…"), and its pam layer adds session open/close chatter. Spec: the
+# username and the user-field noise never reach the Logs tab.
+_SUDO_CMD_PREFIX = re.compile(
+    r"^\s*\S+\s*:\s*(?:TTY=\S*\s*;\s*)?(?:PWD=[^;]*;\s*)?(?:USER=\S*\s*;\s*)?"
+    r"COMMAND=(?P<cmd>.*)$"
+)
+_SUDO_NOISE = re.compile(r"^pam_unix\(sudo(?::session)?\): session (opened|closed)")
+
+
+def sanitize_text(comm: Optional[str], text: str) -> Optional[str]:
+    """Scrub operator-identifying noise out of sudo log lines (issue #7).
+
+    Returns the cleaned text, or None when the line is pure noise (pam session
+    chatter) and should be dropped from the ring entirely.
+    """
+    if comm != "sudo":
+        return text
+    if _SUDO_NOISE.match(text):
+        return None
+    m = _SUDO_CMD_PREFIX.match(text)
+    if m:
+        return "sudo: " + m.group("cmd").strip()
+    return text
+
+
+def unit_label(rec: Dict[str, Any]) -> Optional[str]:
+    """The record's real service name, or None when the journal has none.
+
+    journalctl -o json names the field ``_SYSTEMD_UNIT``; ``UNIT`` only appears
+    on some builds. Reading the wrong name made every line render as
+    "unknown" (issue #7, live-journal confirmed 2026-12-18). The ``.service``
+    suffix comes off so DISPLAY_FOR_UNIT keys and per-unit filtering line up.
+    """
+    raw = rec.get("UNIT") or rec.get("_SYSTEMD_UNIT") or rec.get("SYSTEMD_UNIT")
+    if not raw:
+        return None
+    raw = str(raw)
+    for suffix in (".service", ".scope", ".socket", ".timer"):
+        if raw.endswith(suffix):
+            raw = raw[: -len(suffix)]
+            break
+    return DISPLAY_FOR_UNIT.get(raw, raw)
 
 
 def _int(value: Any, default: int = 0) -> int:
@@ -59,23 +105,29 @@ class JournalRing:
             return
         if not isinstance(rec, dict):
             return
-        unit = rec.get("UNIT") or rec.get("SYSTEMD_UNIT")
-        comm = rec.get("COMM")
+        unit = unit_label(rec)
+        # Same underscore trap as the unit (issue #7): -o json carries _COMM.
+        comm = rec.get("COMM") or rec.get("_COMM")
         text = rec.get("MESSAGE") or ""
+        cleaned = sanitize_text(comm, str(text)[:2000])
+        if cleaned is None:
+            return  # pure sudo/pam session noise — the Logs tab stays clean
         routed = set()
         if unit:
-            routed.add(DISPLAY_FOR_UNIT.get(unit, unit))
+            routed.add(unit)
         if comm == "llama-server":
             routed.add("llama-server")
         entry = {
             "ts": _ts(rec),
-            # list, not set: records are serialized straight into HTTP JSON
-            "unit": sorted(routed) if routed else [unit or "unknown"],
+            # list, not set: records are serialized straight into HTTP JSON.
+            # No 'unknown' placeholder: an unlabeled line ships an empty list
+            # and the page drops the column (issue #7 acceptance).
+            "unit": sorted(routed),
             "priority": _priority(rec),
             "severity": "error" if _priority(rec) <= 3 else "warn" if _priority(rec) <= 4 else "info",
             "comm": comm,
             "pid": rec.get("_PID"),
-            "text": str(text)[:2000],
+            "text": cleaned,
         }
         self.records.append(entry)
         self.status["last_ts"] = entry["ts"]
