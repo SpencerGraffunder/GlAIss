@@ -302,6 +302,20 @@ def run(url: str, out: Path) -> int:
         # PHASE 4 — the __autoplay hook: synthetic traffic through the REAL
         # render path; cards must be fixed-size and carry the 2-value contract.
         page.click('#ops-tabs [data-tab="logs"]')
+        # Issue #7 (2026-12-18) log hygiene: every row carries its real
+        # service label (never the 'unknown' placeholder the old collector
+        # printed), and no sudo line leaks the operator user or the
+        # TTY/PWD/USER preamble. Reads the LIVE log box after the tab click's
+        # own pollLogs() has landed.
+        page.wait_for_timeout(2500)
+        hy = page.evaluate("""() => {
+          const rows = [...document.querySelectorAll('#log-box .log')];
+          return { n: rows.length,
+                   unknown: rows.filter(r => ((r.querySelector('.unit')||{}).textContent||'').trim() === 'unknown').length,
+                   sudo_leak: rows.filter(r => /\\w+\\s*:\\s+.*PWD=.*USER=\\w+\\s*;\\s*COMMAND=/.test(r.textContent)).length };
+        }""")
+        check("no log line labeled 'unknown'", hy.get("unknown", 1) == 0, str(hy))
+        check("no sudo user/USER= preamble in log lines", hy.get("sudo_leak", 1) == 0, str(hy))
         page.add_script_tag(content=SYNTH_JS)
         synth = read_bridge(page, "ptSynth")
         page.screenshot(path=str(out / "04-desktop-synth-cards.png"))

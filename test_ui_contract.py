@@ -639,3 +639,22 @@ def test_post_avoids_the_cors_preflight():
         "post() must send a simple media type so no preflight is triggered"
     assert "application/json" not in js, \
         "a JSON media type re-introduces the preflight that Access bounces"
+
+
+def test_log_rows_carry_a_real_service_or_no_label():
+    """Issue #7 (2026-12-18, Spec): the Logs tab labeled every line 'unknown'
+    (the collector read a journal field that journalctl never emits) and showed
+    the sudo user field. Rows now name the real service or ship an empty
+    label — the word 'unknown' as a placeholder is banned from the renderer,
+    and the backend module must read _SYSTEMD_UNIT (the field that exists)."""
+    html, js = _html_and_js()
+    log_row = js[js.index("d.logs.map("):js.index("d.logs.map(") + 600]
+    assert "(x.unit||[]).join(',')" in log_row, \
+        "the unit column renders exactly what the ring labeled"
+    assert "unknown" not in log_row, \
+        "'unknown' placeholder is back — rows ship an empty label instead"
+    journal = (STATIC.parent.parent / "journal.py").read_text()
+    assert "_SYSTEMD_UNIT" in journal, \
+        "journalctl -o json names the unit _SYSTEMD_UNIT; reading UNIT alone " \
+        "silently labels everything unknown (live-journal confirmed 2026-12-18)"
+    assert '"graffunder"' not in journal
