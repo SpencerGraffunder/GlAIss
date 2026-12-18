@@ -607,6 +607,24 @@ def test_live_progress_extrapolates_at_10_hz():
         "both progress kinds extrapolate from a learned rate"
 
 
+def test_prefill_percent_seeds_from_average_prefill_rate():
+    """Spec 2026-12-15 (issue #6): a fresh reading phase must not start from
+    zero — the extrapolator seeds rateRead with the loaded model's own
+    avg_prefill_tps so the percent climbs from the first tick through Strata's
+    cold read-block. Measured boundaries still pull the seed toward reality,
+    and a model with NO history stays conservative (no seeded percent)."""
+    _, js = _html_and_js()
+    extrap = js.split("function anchorLive")[1].split("function liveStatus")[0]
+    assert "avg_prefill_tps" in extrap, \
+        "the reading rate must be seeded from the model's average prefill t/s"
+    assert "prev.rateRead : _avgPre" in extrap, \
+        "same-phase anchors keep the learned rate; only a fresh phase re-seeds"
+    assert "Number.isFinite(+_avgRow.avg_prefill_tps)" in extrap, \
+        "null/NaN history must seed 0, never fabricate a rate"
+    # The honesty rails that bound the guess stay pinned (11-26 contract):
+    assert "Math.min(99," in js and "Math.min(2.5," in js
+
+
 def test_fresh_mid_generation_anchor_adopts_engine_rate_immediately():
     """First snapshot that shows 'generating' already carries tok_s — adopting
     it at once avoids one whole poll cycle of a frozen counter (Spec 2026-11-26
