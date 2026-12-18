@@ -369,8 +369,10 @@ def control_manual_payload():
 _HELD: list = []
 
 
-def _held_add(model, phase, ptok=None) -> dict:
+def _held_add(model, phase, ptok=None, probe=False) -> dict:
     entry = {"model": model, "phase": phase, "ptok": ptok, "at": time.monotonic()}
+    if probe:
+        entry["probe"] = True
     _HELD.append(entry)
     return entry
 
@@ -386,6 +388,7 @@ def held_snapshot() -> list:
     now = time.monotonic()
     return [{"model": e.get("model"), "phase": e.get("phase"),
              "prompt_tokens_est": e.get("ptok"),
+             "probe": bool(e.get("probe")),
              "waited_s": round(now - float(e.get("at") or now), 1)}
             for e in list(_HELD)]
 
@@ -880,6 +883,9 @@ class Arbiter:
                                    "started": bool((e.get("progress") or {}).get("started")),
                                    "tokens": (e.get("progress") or {}).get("tokens"),
                                    "streaming": bool((e.get("progress") or {}).get("streaming")),
+                                   # The internal switch probe (issue #2): machinery,
+                                   # never a queue card — tagged at acquire time.
+                                   "probe": bool(e.get("probe")),
                                    "max_tokens": e.get("mtok")}
                                   for e in self._active],
             "quantum_left_s": left,
@@ -888,6 +894,7 @@ class Arbiter:
                          "waited_s": round(now - e["at"], 1),
                          "prompt_tokens_est": e.get("ptok"),
                          "virtual": e.get("virtual"),
+                         "probe": bool(e.get("probe")),
                          "blocked": not e.get("virtual") and not self._allowed(e["model"])}
                         for e in self._q],
         }
@@ -1029,7 +1036,7 @@ class Arbiter:
 
     # -- admission ----------------------------------------------------
     async def acquire(self, model, timeout, pchars=None, ptok=None, mtok=None,
-                      manual=False, virtual=None):
+                      manual=False, virtual=None, probe=False):
         """Wait for the slot. Returns the entry; raises QueueTimeout.
         Cancellation-safe: a client that goes away mid-wait removes itself
         (or gives the slot straight back if it was admitted in the moment
@@ -1048,6 +1055,8 @@ class Arbiter:
                  "pchars": pchars, "ptok": ptok, "mtok": mtok}
         if manual:
             entry["manual"] = True
+        if probe:
+            entry["probe"] = True
         if virtual:
             entry["virtual"] = virtual
         self._seq += 1
@@ -1176,6 +1185,19 @@ def extract_model(body: bytes):
         except Exception:
             pass
     return None
+
+
+SWAP_PROBE_MARK = "model switch probe"
+
+
+def is_swap_probe(body: bytes) -> bool:
+    """True for the internal switch probe of swap-to.sh (the console's Load
+    runs the same script): one canned turn — 'model switch probe. Reply
+    with exactly: ok' — whose only job is to trigger the swap and block on
+    it. It is machinery, not user traffic: the queue must never render it
+    as a card (issue #2), though it still warms the engine and starts the
+    load-time clock like any request."""
+    return bool(body) and SWAP_PROBE_MARK.encode() in body
 
 
 def request_max_tokens(body: bytes):
@@ -1635,7 +1657,8 @@ async def handle(req: web.Request) -> web.StreamResponse:
         # meanwhile, and a client cancel simply ends the park — and must NOT
         # swap the box after the caller left, Spec 2026-11-18). The park is
         # published in /state's held_requests so the console can show it.
-        hentry = _held_add(extract_model(body), "hold", prompt_size(body)[1])
+        hentry = _held_add(extract_model(body), "hold", prompt_size(body)[1],
+                           probe=is_swap_probe(body))
         try:
             while route == "hold":
                 rem = st.hold_remaining()
@@ -1657,7 +1680,8 @@ async def handle(req: web.Request) -> web.StreamResponse:
             _held_drop(hentry)
 
     if route == "wait":
-        hentry = _held_add(extract_model(body), "wait", prompt_size(body)[1])
+        hentry = _held_add(extract_model(body), "wait", prompt_size(body)[1],
+                           probe=is_swap_probe(body))
         try:
             ok = await wait_for_backend(session, req)
         finally:
@@ -1722,7 +1746,8 @@ async def handle(req: web.Request) -> web.StreamResponse:
                                                       *prompt_size(fwd_body or body),
                                                       request_max_tokens(fwd_body),
                                                       manual=manual_swap,
-                                                      virtual=glaiss_name)
+                                                      virtual=glaiss_name,
+                                                      probe=is_swap_probe(fwd_body or body))
                         except QueueTimeout as e:
                             log.info("queue timeout: %s", e)
                             return web.json_response(

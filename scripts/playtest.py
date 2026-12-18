@@ -124,6 +124,46 @@ LOADING_JS = """
 })();
 """
 
+# Issue #2 (2026-12-15): the door's switch probe is machinery, never a card.
+# A cold swap's REAL shape: the probe holds the booting slot while the USER's
+# request waits — exactly one card, reading 'loading model'; a load with no
+# traffic shows nothing at all.
+PROBE_JS = """
+(() => {
+  try {
+    const L = 'Playtest Model P';
+    const booting = { running: [ { model: L, state: 'booting' } ] };
+    const mk = (extra) => Object.assign({ active: L, loaded_model: null,
+      current_loaded_model: null, llama_swap_running: booting,
+      inflight: 0, inflight_requests: [], waiting: [], held_requests: [] }, extra);
+    const render = (m) => {
+      state.data = Object.assign({}, state.data, {
+        system: Object.assign({}, (state.data || {}).system,
+          { engine_live_state: null, engine_live_running: null }),
+        model: m,
+        collectors: Object.assign({}, (state.data || {}).collectors,
+          { engine: { ok: false } }) });
+      state.live = null;
+      renderQueue(m);
+      return [...document.querySelectorAll('#queue-boxes .qbox')]
+        .filter(b => b.textContent.includes(L))
+        .map(b => ((b.querySelector('.a .st') || {}).textContent || ''));
+    };
+    const A = render(mk({ inflight: 1,
+      inflight_requests: [{ model: L, since_s: 40, prompt_tokens_est: 40,
+                            req_id: 'p1', probe: true }],
+      waiting: [{ model: L, waited_s: 12, prompt_tokens_est: 900 },
+                { model: L, waited_s: 4, prompt_tokens_est: 500 }] }));
+    const B = render(mk({ inflight: 1,
+      inflight_requests: [{ model: L, since_s: 8, prompt_tokens_est: 40,
+                            req_id: 'p2', probe: true }] }));
+    document.documentElement.dataset.ptProbe = JSON.stringify({ A, B });
+  } catch (e) {
+    document.documentElement.dataset.ptProbe = JSON.stringify({ error: String(e) });
+  }
+})();
+"""
+
 # 2026-12-04 UI-bug contracts, executed against the REAL page functions.
 CONTRACT_JS = """
 (() => {
@@ -377,6 +417,19 @@ def run(url: str, out: Path) -> int:
                   all(w.startswith("waiting ") and "length ~" in w
                       for w in loading.get("wait", [])),
                   str(loading.get("wait")))
+        # PHASE 4a2 — issue #2: the switch probe grows NO card of its own;
+        # the first real request naming the booting model carries 'loading
+        # model'; a load with no user traffic shows an empty strip.
+        page.add_script_tag(content=PROBE_JS)
+        probe = read_bridge(page, "ptProbe")
+        page.screenshot(path=str(out / "04a2-desktop-probe-cards.png"))
+        if probe.get("error"):
+            check("probe-suppression hook", False, probe["error"])
+        else:
+            check("switch probe never grows a card of its own",
+                  probe.get("B") == [], str(probe.get("B")))
+            check("real cold swap shows only the user's cards, head reads 'loading model'",
+                  probe.get("A") == ["loading model", "waiting"], str(probe.get("A")))
         # the real 2 s poll must restore server state; the synthetic model may
         # linger up to DONE_SHOW_S=5 s as a done card, then must be gone.
         # 9 s (not 7): worst case is a full 2 s poll interval before the drop

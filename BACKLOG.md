@@ -43,6 +43,19 @@ flips, with the commit/deploy reference.
   the playtest pin it. Status: shipped (nightly agent) —
   `install.sh waitroom --no-restart` not needed (console-side only); glaiss
   restart is Spec's call.
+- **Model loads grew a card of their own — the switch probe is now invisible
+  (issue #2)** (Spec, 2026-12-15; fixed 2026-12-18) — the queue strip showed a
+  card for the booting engine itself. The card was the door's OWN machinery:
+  every Load click runs swap-to.sh, whose canned "model switch probe" turn is
+  a real request — it took the slot, read `loading model`, and looked like the
+  model announcing itself. The door now TAGS the probe (`is_swap_probe`,
+  carried in the inflight/waiting/held snapshots) and the console hides it in
+  every lane; the engine's live numbers that describe the probe attach to no
+  card; the waiting tile no longer counts it. The first REAL request naming
+  the booting model now reads `loading model` even while the probe holds the
+  slot — Spec's kept behavior. A Load with no traffic shows an empty strip.
+  Status: PR open (`agent/issue-2`); door change stages with
+  `install.sh waitroom --no-restart` — restart is Spec's call.
 
 - **QFN loads looked dead and got killed mid-boot — the loading card now wears
   a live elapsed timer** (Spec, 2026-12-17) — strata31/strata-swift take
@@ -318,6 +331,19 @@ flips, with the commit/deploy reference.
   devices; the Access login page is un-frameable, so first login per device
   goes through the open-in-browser button — mechanics in `README.md`
   §Hermes plugin). Commits `ea65da3`, `03e1678`, default → tunnel commit below.
+
+- **[2026-12-15 batch] Last-load time closes on the FIRST PROMPT (issue #5,
+  #1 folded)** — the observer clock (unit `activating` sighting → engine)
+  no longer stops at llama-swap READY: READY ends only the boot phase, and
+  the clock closes the first time the engine is seen working on a prompt
+  (`complete_load_on_prompt` in the collectors, wired in the monitor from
+  the engine live block). GLM's "1m" that was really 3–5m came from the
+  clock ending at READY — the weights were still streaming (Spec: "time
+  from load button clicked to starting prompt processing"). A load that
+  never receives traffic records nothing until its first request; that is
+  the definition, not a gap. The `last load` tooltip now states it.
+  Status: shipped for merge (agent PR, issue #5); `install.sh waitroom
+  --no-restart` stages — restart is Spec's call.
 
 ## Decisions (no change)
 
