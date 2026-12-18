@@ -476,10 +476,12 @@ class Monitor:
             services.append(await C.service_row(display, canonical, label, self.cache, gpu_apps, logs))
 
         # Observed load time per model unit: the systemctl start call to the
-        # engine's first prefillable moment (Spec 2026-12-05 — the old
-        # activating→active number read "a few seconds" while the real load
-        # is the weights reaching GPU, ~1 min on a cold swap). Completion now
-        # waits for the model to appear READY in llama-swap's /running view.
+        # engine's FIRST PROMPT (Spec issues #1/#5 — count from the load
+        # click to when prompt processing starts; the unit alone flips
+        # ``active`` in seconds while the weights are still loading, and a
+        # READY engine with no traffic yet is still not what Spec asked to
+        # measure). This observer opens/advances the clock; the completion
+        # below closes it when the engine is first seen working on a prompt.
         # Persisted so the number survives console restarts; the 2 s poll
         # quantum is noise against minute-scale loads.
         load_now = time.time()
@@ -600,6 +602,20 @@ class Monitor:
         loaded_row = C.resolve_registry_model(self.registry_models, current_loaded_model or "") or {}
         engine = await C.engine_metrics(loaded_row.get("port"), C.read_llama_swap_key(),
                                         unit=loaded_row.get("unit"))
+        # Issues #1/#5: the load clock CLOSES here — on the first prompt the
+        # engine is seen working on (live_state reading/generating), for the
+        # unit whose load is in flight. A READY engine with no traffic keeps
+        # the clock open; a load that never receives a request records
+        # nothing until its first request arrives.
+        _prompt_now = (engine.get("live_state") or "") in ("reading", "generating")
+        if _prompt_now and loaded_unit:
+            _load_dur = C.complete_load_on_prompt(self.load_phases, loaded_unit,
+                                                  True, load_now)
+            if _load_dur is not None:
+                try:
+                    state.record_load_time(loaded_unit, _load_dur, load_now)
+                except Exception:
+                    pass
         # Prompt accounting for the queue boxes: prompt_total is the engine's last
         # measured prefill, prompt_read the tokens it actually recomputed; the
         # cached share is the difference (DS4 names it directly, strata only

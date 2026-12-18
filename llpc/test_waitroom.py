@@ -1187,6 +1187,47 @@ async def t_manual_swap_intent_detection():
         os.unlink(path)
 
 
+async def t_swap_probe_tagged_invisible():
+    # Issue #2: the swap-to.sh switch probe (which the console's Load button
+    # also runs) is machinery, not traffic. It still occupies the slot and
+    # warms the engine — but every snapshot must TAG it so the console never
+    # grows a "card of its own" while a model loads.
+    probe_body = ('{"model":"' + FLASH + '","messages":[{"role":"user",'
+                  '"content":"model switch probe. Reply with exactly: ok"}],'
+                  '"max_tokens":512}').encode()
+    ck(W.is_swap_probe(probe_body),
+       "probe: swap-to.sh's canned body reads as a switch probe")
+    ck(not W.is_swap_probe(b'{"model":"M","messages":[{"role":"user",'
+                           b'"content":"hello"}]}'),
+       "probe: ordinary traffic is not a probe")
+    ck(not W.is_swap_probe(b""), "probe: empty body is never a probe")
+    ck(not W.is_swap_probe(None),  # type: ignore[arg-type]
+       "probe: a missing body is never a probe")
+    async with Harness(running=[FLASH], quantum=30.0, wait_s=10.0) as h:
+        arb = h.client.server.app["arb"]
+        e_probe = await arb.acquire(FLASH, 5.0, probe=True)
+        e_user = await arb.acquire(FLASH, 5.0)
+        infl = arb.snapshot()["inflight_requests"]
+        ck(any(e["probe"] for e in infl),
+           "probe: the inflight snapshot tags the switch probe")
+        ck(any(not e["probe"] for e in infl),
+           "probe: ordinary traffic stays untagged in the same snapshot")
+        arb.release(e_probe)
+        arb.release(e_user)
+        he = W._held_add(FLASH, "hold", 10, probe=True)
+        try:
+            ck(any(x["probe"] for x in W.held_snapshot()),
+               "probe: a probe parked at the door is tagged in held_requests")
+        finally:
+            W._held_drop(he)
+        hn = W._held_add(FLASH, "hold", 10)
+        try:
+            ck(all(not x["probe"] for x in W.held_snapshot()),
+               "probe: ordinary held requests stay untagged")
+        finally:
+            W._held_drop(hn)
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
 
 
