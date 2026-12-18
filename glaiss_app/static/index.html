@@ -357,9 +357,10 @@ function anchorLive(s) {
   // NOTE: Strata's live block only publishes prompt_read at read-block
   // boundaries (0 → 12800 → 25600...), and there is NO finer source in the
   // payload (engine_prompt_read is this request's to-process SIZE, constant).
-  // So during the first block (~5 s) the card honestly says 'prefill' without
-  // a percent; from the first boundary on, the rate is learned
-  // and the % ticks at 10 Hz until it flips to generating. (Spec 2026-11-26.)
+  // With avg prefill history the seed below carries the % through that cold
+  // window from the first tick; with NO history (first-ever request) the card
+  // honestly says 'prefill' without a percent until the first boundary. (Spec
+  // 2026-11-26; issue #6 seed 2026-12-18.)
   const prev = state.live;
   // A render can happen twice against the SAME snapshot (poll + WS push in the
   // same collect window). Re-anchoring identical measurements at a later t
@@ -370,7 +371,17 @@ function anchorLive(s) {
   // the previous phase's rates must NOT carry — and a generating anchor adopts
   // the engine's tok_s immediately, so the counter never sits frozen for a poll
   // cycle (Spec 2026-11-26 probes: the flip kept rateGen 0 and froze ticks).
-  let rateRead = prev && prev.phase === phase ? prev.rateRead : 0;
+  // Issue #6 (Spec 2026-12-15): a fresh reading phase starts from the model's
+  // OWN history, not from zero — seed rateRead with the loaded model's
+  // avg_prefill_tps so the % climbs from the first 100 ms even during Strata's
+  // cold read-block before any boundary sample exists. Engine numbers stay
+  // truth: measured boundaries below keep pulling the seed toward reality,
+  // and the 99% cap + 2.5 s freeze still bound the guess.
+  const _avgRow = ((state.data && state.data.models) || [])
+    .find(r => r && r.name === (state.data.model || {}).current_loaded_model);
+  const _avgPre = (_avgRow && Number.isFinite(+_avgRow.avg_prefill_tps)
+                   && +_avgRow.avg_prefill_tps > 0) ? +_avgRow.avg_prefill_tps : 0;
+  let rateRead = prev && prev.phase === phase ? prev.rateRead : _avgPre;
   let rateGen = prev && prev.phase === phase ? prev.rateGen
     : (phase === 'generating' && tps > 0 ? tps : 0);
   if (prev && prev.phase === phase) {

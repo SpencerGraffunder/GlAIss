@@ -30,6 +30,20 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **Prefill percent now climbs immediately: seeded from the model's average
+  prefill t/s** (Spec, issue #6, 2026-12-18) — Strata only publishes
+  `prompt_read` at 12,800-token boundaries, so the live card sat percent-less
+  (or snapped) through the cold window. A fresh reading phase now seeds the
+  extrapolator's read-rate with the loaded model's own `avg_prefill_tps`, so
+  the % moves from the first 100 ms tick; measured boundaries keep pulling the
+  seed toward reality (same EMA), and a model with no history stays exactly as
+  conservative as before (no fabricated rate). Engine numbers remain truth:
+  the 99% cap while reading and the 2.5 s freeze-on-silence are untouched.
+  Verified by extracting the patched extrapolator and running it in node
+  (seed 6000 t/s on a 40k prompt → `prefill · 15%` at +1 s; cap holds at 99;
+  null history seeds 0). Status: shipped (nightly agent); glaiss restart is
+  Spec's call.
+
 - **QFN loads looked dead and got killed mid-boot — the loading card now wears
   a live elapsed timer** (Spec, 2026-12-17) — strata31/strata-swift take
   minutes to boot (tens of GB of experts staged into host RAM; the engine
