@@ -534,3 +534,59 @@ def test_wall_power_estimate_is_calibrated_and_carried_everywhere():
                       "system_power_ac_w": monitor.estimate_wall_power(30.0)}})
     assert h.samples[-1]["system_power_ac_w"] == 158.0, \
         "the power chart plots the wall estimate, not the raw sensor sum"
+
+
+def test_outgoing_row_unloads_the_moment_another_engine_is_booting(tmp_path, monkeypatch):
+    """Issue #9 (2026-12-18): the GPU slot holds one engine. When B starts
+    loading, llama-swap has ALREADY stopped A's engine, but the door's
+    last-served names A for the whole boot — A's row claimed `loaded` over a
+    dead engine. The /running view is the arbiter; its absence (unreachable
+    or still empty — fresh boot / manual start) never falses the door."""
+    _, m = make_monitor(tmp_path, monkeypatch)
+
+    async def fake_waitroom():
+        return {"loaded_model": "Text A", "active": None, "inflight": 0, "waiting": []}
+
+    async def fake_running():
+        return {"running": [{"model": "Media B", "state": "booting"}]}, None
+
+    async def fake_registry():
+        return m.registry_models, None
+
+    async def fake_engine(port, key=None, unit=None):
+        return {"ok": False, "error": "engine is not up", "decode_tps": None,
+                "prefill_tps": None}
+
+    monkeypatch.setattr(collectors, "registry_models", fake_registry)
+    monkeypatch.setattr(collectors, "waitroom_snapshot", fake_waitroom)
+    monkeypatch.setattr(collectors, "llama_swap_running", fake_running)
+    monkeypatch.setattr(collectors, "engine_metrics", fake_engine)
+
+    snap = asyncio.run(m.snapshot())
+    rows = {r["name"]: r for r in snap["models"]}
+    assert rows["Text A"]["loaded"] is False, \
+        "the outgoing model still claims loaded while its engine is stopped"
+    assert rows["Media B"]["loaded"] is False, "a booting engine is not loaded yet"
+
+    # Unreachable /running must NOT lie the other way (door's word survives).
+    async def dead_running():
+        return None, "connection refused"
+    monkeypatch.setattr(collectors, "llama_swap_running", dead_running)
+    rows = {r["name"]: r for r in asyncio.run(m.snapshot())["models"]}
+    assert rows["Text A"]["loaded"] is True
+
+    # Empty running list (fresh boot / manual systemd start) is not proof of
+    # absence either.
+    async def empty_running():
+        return {"running": []}, None
+    monkeypatch.setattr(collectors, "llama_swap_running", empty_running)
+    rows = {r["name"]: r for r in asyncio.run(m.snapshot())["models"]}
+    assert rows["Text A"]["loaded"] is True
+
+    # Name matching is modelKey-exact: spacing/case of the engine's string
+    # must not resurrect a dead row.
+    async def oddcase_running():
+        return {"running": [{"model": " media  b ", "state": "booting"}]}, None
+    monkeypatch.setattr(collectors, "llama_swap_running", oddcase_running)
+    rows = {r["name"]: r for r in asyncio.run(m.snapshot())["models"]}
+    assert rows["Text A"]["loaded"] is False

@@ -561,13 +561,32 @@ class Monitor:
                 loaded_unit = (C.resolve_registry_model(self.registry_models, item.get("model") or "") or {}).get("unit")
                 break
 
+        # Issue #9 (2026-12-18): the GPU slot holds exactly ONE engine. When
+        # B starts loading, llama-swap has already stopped A's engine — but
+        # the door's last-served still names A for the whole boot, so A's row
+        # claimed `loaded` for minutes over a dead engine (Spec: "it's not
+        # possible that A is still loaded"). A row may only claim loaded
+        # while its engine is actually up, and the engine's own /running view
+        # is the arbiter. An unreachable view (None) or a still-empty one
+        # (fresh boot / manual systemd start — collectors' own documented
+        # case) is NOT proof of absence, so the door's word survives there.
+        _run_entries = (running or {}).get("running") if isinstance(running, dict) else None
+        _engine_truth = _run_entries if isinstance(_run_entries, list) and _run_entries else None
+        _ready = {" ".join(str(e.get("model") or "").split()).lower()
+                  for e in _engine_truth if isinstance(e, dict) and e.get("state") == "ready"} \
+            if _engine_truth is not None else None
+        _name_key = lambda s: " ".join(str(s or "").split()).lower()
+
         models = []
         for m in self.registry_models:
             name = m.get("name")
             manual_on = not state.on_demand_blocked(name, on_demand_disabled)
+            loaded = bool(current_loaded_model and current_loaded_model == name)
+            if loaded and _ready is not None and _name_key(name) not in _ready:
+                loaded = False
             models.append({
                 **m,
-                "loaded": bool(current_loaded_model and current_loaded_model == name),
+                "loaded": loaded,
                 "locked": bool(lock and state._normalize_model(lock.get("model")) == state._normalize_model(name)),
                 "on_demand": manual_on,
                 "allowed_now": manual_on and state.schedule_allows(name, schedule_windows),

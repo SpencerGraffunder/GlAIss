@@ -30,6 +30,20 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **The outgoing model stayed `loaded` through a handoff** (Spec, issue #9,
+  2026-12-18) — the slot holds one engine: when B starts loading llama-swap
+  has already stopped A's, but the row truth came from the door's
+  last-served alone, so A claimed `loaded` for minutes over a dead engine
+  ("model A says loaded and model B says loading — it's not possible that A
+  is still loaded"). A row may now only claim `loaded` while its engine is
+  actually up: with a reachable, non-empty `/running` view the engine's own
+  word wins (A absent/not-ready → `unloaded`, same key normalization as the
+  page's `modelKey`). An unreachable or still-empty view is NOT proof of
+  absence (fresh boot / manual systemd start stay honest), so the door's
+  word survives there. Pinned by three monitor fixtures (handoff, dead
+  view, empty view) + name-normalization. Status: shipped (nightly agent);
+  console-side, glaiss restart is Spec's call.
+
 - **QFN loads looked dead and got killed mid-boot — the loading card now wears
   a live elapsed timer** (Spec, 2026-12-17) — strata31/strata-swift take
   minutes to boot (tens of GB of experts staged into host RAM; the engine
