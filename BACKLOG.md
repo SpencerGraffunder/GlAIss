@@ -19,11 +19,15 @@ flips, with the commit/deploy reference.
 
 ## Open (2026-12-18 batch, Spec)
 
+## Fixed
+
 - **iPhone Home Screen shortcut has no GlAIss icon** — Safari's Add to
   Home Screen reads only `apple-touch-icon`, and the page never declared
   one (the 512px master wasn't even served). Ship the OLD glass-bubble
   icon baked opaque over the page background as `/apple-touch-icon.png`
-  + head link; Spec re-adds the shortcut to pick it up.
+  + head link. Live 2026-12-18 (dbf3df5): route serves 200 image/png, head
+  carries the link, playtest green. Spec must DELETE the old shortcut and
+  re-add it (iOS caches the icon at add time).
 
 ## Open (2026-12-13 batch, Spec)
 
