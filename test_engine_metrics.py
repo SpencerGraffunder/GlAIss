@@ -266,20 +266,28 @@ def test_note_unit_load_phase_measures_activating_to_active():
     assert C.note_unit_load_phase(ph, "llama-q4", "inactive", "dead", 300) is None
 
 
-def test_note_unit_load_phase_waits_for_engine_ready():
-    """2026-12-05 (Spec: 'start counting from the systemctl start to the time
-    it starts prefill'): unit 'active' flips in seconds while the weights are
-    still streaming in — with ready_now=False the monitor keeps the clock
-    running (None) until the engine shows READY, so the card reports the real
-    ~1 min, not 'a few seconds'. Legacy callers (ready_now=None) keep the old
-    behaviour."""
+def test_note_unit_load_phase_clock_closes_on_first_prompt():
+    """Issues #1/#5 (Spec: "time from load button clicked to starting prompt
+    processing"): engine READY ends the BOOT phase but the load clock stays
+    open until the engine is first seen working on a prompt
+    (complete_load_on_prompt). A ready-but-idle engine records nothing; a
+    load that never gets traffic keeps its clock open for its first request.
+    Legacy callers (ready_now=None) keep the old activating->active end."""
     assert C.note_unit_load_phase({}, "u", "activating", "start", 10) is None
     ph = {}
     assert C.note_unit_load_phase(ph, "u", "activating", "start", 10, ready_now=False) is None
     assert C.note_unit_load_phase(ph, "u", "active", "running", 60, ready_now=False) is None, \
         "unit active but the engine is not READY yet: keep waiting"
-    dur = C.note_unit_load_phase(ph, "u", "active", "running", 65, ready_now=True)
-    assert dur == 55.0, "the clock runs from the FIRST activating sighting to READY"
+    assert C.note_unit_load_phase(ph, "u", "active", "running", 65, ready_now=True) is None, \
+        "engine READY ends the boot but must NOT close the clock"
+    assert ph["u"]["phase"] == "ready" and ph["u"]["t0"] == 10, \
+        "the boot timer must survive into the ready phase (t0 unchanged)"
+    assert C.complete_load_on_prompt(ph, "u", False, 70) is None, \
+        "a ready, idle engine is not prompt processing yet"
+    dur = C.complete_load_on_prompt(ph, "u", True, 80)
+    assert dur == 70.0, "clock runs from the FIRST activating sighting to the first prompt"
+    assert C.complete_load_on_prompt(ph, "u", True, 90) is None, \
+        "a resident model never re-reports a load"
 
 
 def test_proxy_endpoint_names_the_door():
