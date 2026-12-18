@@ -319,6 +319,19 @@ flips, with the commit/deploy reference.
   goes through the open-in-browser button — mechanics in `README.md`
   §Hermes plugin). Commits `ea65da3`, `03e1678`, default → tunnel commit below.
 
+- **[2026-12-15 batch] Last-load time closes on the FIRST PROMPT (issue #5,
+  #1 folded)** — the observer clock (unit `activating` sighting → engine)
+  no longer stops at llama-swap READY: READY ends only the boot phase, and
+  the clock closes the first time the engine is seen working on a prompt
+  (`complete_load_on_prompt` in the collectors, wired in the monitor from
+  the engine live block). GLM's "1m" that was really 3–5m came from the
+  clock ending at READY — the weights were still streaming (Spec: "time
+  from load button clicked to starting prompt processing"). A load that
+  never receives traffic records nothing until its first request; that is
+  the definition, not a gap. The `last load` tooltip now states it.
+  Status: shipped for merge (agent PR, issue #5); `install.sh waitroom
+  --no-restart` stages — restart is Spec's call.
+
 ## Decisions (no change)
 
 - **Media (Comfy) slot protection** — Spec: "sounds fine?" → verdict: keep.
