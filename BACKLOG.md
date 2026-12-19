@@ -59,7 +59,7 @@ flips, with the commit/deploy reference.
   `llpc/` (they were box-only drift) and installed by `install.sh waitroom`.
   Door suite 180/180 (6 new checks), pytest 117, live: door restarted,
   `/health` ok on the loaded Abliterated model, registry check
-  `ok: 6 models, 5 text, ports 8085,8088,8086,8087,8089,8188`. Commit `SHAPLACE`.
+  `ok: 6 models, 5 text, ports 8085,8088,8086,8087,8089,8188`. Commit `2fe2dbc`.
 
 ## Open (2026-12-13 batch, Spec)
 
