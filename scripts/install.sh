@@ -74,7 +74,8 @@ install_waitroom() {
   echo "==> installing llpc waitroom-side code into $MPU_SWAP"
   backup="$MPU_SWAP/.pre-glaiss-$(date +%Y%m%d-%H%M%S)"
   install -d -o graffunder -g graffunder "$backup"
-  for f in waitroom.py current-model.sh slot-watchdog.py swap-to.sh keep-default-warm.sh; do
+  for f in waitroom.py current-model.sh slot-watchdog.py swap-to.sh keep-default-warm.sh \
+           port-guard.py unit-keepalive.sh drain-gate.py mpu_models.py; do
     if [[ -e "$MPU_SWAP/$f" ]]; then
       install -o graffunder -g graffunder "$MPU_SWAP/$f" "$backup/$f"
     fi
@@ -82,6 +83,19 @@ install_waitroom() {
   done
   install -o graffunder -g graffunder -m 0644 "$REPO/llpc/model_control.py" "$MPU_SWAP/model_control.py"
   install -m 0644 "$REPO/systemd/model-waitroom.service" "$WAITROOM_UNIT"
+  # Engine units: port-guard.py waits up to 150s for a dying predecessor to
+  # release the engine's own port, so every engine unit needs a start timeout
+  # larger than that. systemd's 90s default killed the guard mid-wait on
+  # 2026-12-18: the unit restarted into `activating`, and port-guard refused
+  # every other engine for as long as it sat there. Only engines installed on
+  # this box get a drop-in (idempotent, so a catalog change needs no edit here).
+  for u in strata31 strata-swift ninfer-qwen4 xolotl-dsv41 maya-glm53 comfyui; do
+    if [[ -e "/etc/systemd/system/$u.service" ]]; then
+      install -d "/etc/systemd/system/$u.service.d"
+      install -m 0644 "$REPO/llpc/systemd/40-start-budget.conf" \
+        "/etc/systemd/system/$u.service.d/40-start-budget.conf"
+    fi
+  done
   systemctl daemon-reload
   systemctl enable model-waitroom.service
   if [[ "$RESTART" == "1" ]]; then

@@ -8,7 +8,13 @@ RequiresMountsFor=/mnt/blk-ssd
 [Service]
 Type=simple
 User=graffunder
-Environment=WAITROOM_BACKEND=http://127.0.0.1:8085
+# Legacy fail-open target + the door's /health probe. It must name an engine
+# that is actually resident on this box: the door holds "backend down" traffic
+# against THIS port while llama-swap is unavailable, and reports
+# `{"status": "unavailable"}` from /health when it is dead — even when the real
+# loaded engine is healthy elsewhere. strata-swift (:8088) is the always-on
+# engine here; :8085 (strata31) is only up when that model is the loaded one.
+Environment=WAITROOM_BACKEND=http://127.0.0.1:8088
 Environment=WAITROOM_WAIT_S=1500
 Environment=WAITROOM_SWAP_HOLD_S=600
 Environment=PYTHONPATH=/opt/glaiss

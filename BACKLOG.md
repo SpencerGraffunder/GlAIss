@@ -29,6 +29,38 @@ flips, with the commit/deploy reference.
   carries the link, playtest green. Spec must DELETE the old shortcut and
   re-add it (iOS caches the icon at add time).
 
+- **Model slot wedged; GLM "loaded itself", unload and "load qfn" did nothing**
+  (Spec 2026-12-18: "it looked like something loaded glm somehow? I didn't
+  request it! ... I tried to unload that and it wouldn't unload ... then I tried
+  loading qfn. A few times. In different ways. Nothing worked till I restarted
+  glaiss") — root cause: `port-guard.py` waits 150 s for a dying predecessor to
+  release an engine's own port, but the engine units had no `TimeoutStartSec`,
+  so **systemd's 90 s default SIGTERM'd the guard mid-wait**
+  (`start-pre operation timed out`). `Restart=on-failure` + `RestartSec=30`
+  re-fired, the unit sat in `activating`, and port-guard refuses every other
+  engine while a sibling is `activating` — so one failed engine blocked all
+  loads, llama-swap reported only `upstream command exited prematurely`, and the
+  model was neither loaded nor unloadable. GLM was *requested* by client traffic
+  (door: `model swap requested` from two callers) and never once reached
+  `active`. Amplifier: each failed swap re-armed the door's 600 s hysteresis
+  hold, so retries parked. Fix: shared
+  `llpc/systemd/40-start-budget.conf` drop-in on all six engine units
+  (`TimeoutStartSec=3600`, `StartLimitBurst=8`/`600s`, installed + daemon-reload,
+  live slot never restarted); the door now **disarms the hold when the model it
+  swapped for never appears in llama-swap `/running`** (`WAITROOM_DISARM_SETTLE_S`,
+  run as a background task — the request path is cancellable, which is why the
+  same check hung in tests); diagnostics so a wedge names itself next time
+  (port-guard logs the holder as `comm:pid (age)`, `unit-keepalive.sh` dumps the
+  unit's failure result + journal tail into llama-swap's log);
+  `WAITROOM_BACKEND` corrected to the resident engine `:8088` (it pointed at
+  `:8085`, so the door answered `/health unavailable` and held fail-open traffic
+  against a dead port while the real engine was healthy). Also brought
+  `port-guard.py`, `unit-keepalive.sh`, `drain-gate.py`, `mpu_models.py` into
+  `llpc/` (they were box-only drift) and installed by `install.sh waitroom`.
+  Door suite 180/180 (6 new checks), pytest 117, live: door restarted,
+  `/health` ok on the loaded Abliterated model, registry check
+  `ok: 6 models, 5 text, ports 8085,8088,8086,8087,8089,8188`. Commit `SHAPLACE`.
+
 ## Open (2026-12-13 batch, Spec)
 
 - **[2026-12-15 batch] Queue/load/log cleanup** — Spec's asks

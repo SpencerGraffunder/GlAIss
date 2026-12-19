@@ -32,6 +32,12 @@ stops only). The waitroom keeps the POLICY layer llama-swap does not have:
    Explicit switches (swap-to.sh reaffirms the intent) are immune; stale-
    labeled sessions ride and never trigger a hold. The hold also arms when a
    text-member change is merely OBSERVED on /running.
+   FAILED-SWAP DISARM (2026-12-18): a request that armed the hold but whose
+   model never appears in llama-swap's /running afterwards disarms it
+   (after WAITROOM_DISARM_SETTLE_S, so /running has settled) — a systemd start
+   can fail inside the engine unit's port guard, and without this the box stays
+   parked behind a model that was never loaded while every retry re-arms the
+   hold ("I tried loading it a few times, nothing worked").
    CANCEL OVERRIDE (Spec 2026-11-18): a request whose client disconnects
    BEFORE the first byte of the response (wrong-model mistake stopped in
    time) gets its forward cancelled, the hysteresis hold it armed is
@@ -97,7 +103,8 @@ WAITROOM_SWAP_HOLD_S (600), WAITROOM_LASTSWAP_FILE
 (/home/graffunder/llama-swap/waitroom-last-swap), WAITROOM_DEFAULT_FILE
 (/home/graffunder/llama-swap/default-model), WAITROOM_LASTMODEL_FILE
 (/home/graffunder/llama-swap/last-model), WAITROOM_CONTEXT (262144),
-WAITROOM_QUANTUM_S (120), WAITROOM_QUANTUM_N (8), WAITROOM_IDLE_SWITCH_S (30).
+WAITROOM_QUANTUM_S (120), WAITROOM_QUANTUM_N (8), WAITROOM_IDLE_SWITCH_S (30),
+WAITROOM_PARK_WAKE_S (15), WAITROOM_DISARM_SETTLE_S (2).
 
 Switching procedure: run ~/llama-swap/swap-to.sh TARGET [STALE_LABEL] — it
 writes the intent then sends one probe chat request (max_tokens>=512, the
@@ -1421,6 +1428,59 @@ def comfy_claimed() -> bool:
         return False
 
 
+DISARM_SETTLE_S = float(os.environ.get("WAITROOM_DISARM_SETTLE_S", "2"))
+_BG_TASKS = set()
+
+
+def spawn_background(coro) -> "asyncio.Task":
+    """Run a post-request cleanup outside the request.
+
+    The forward path is deliberately cancellable (a client that aborts a wrong
+    model mid-load must not leave that model resident), which also means
+    anything awaited INSIDE it can be torn down after the response was already
+    delivered — an `await` on the network there is not guaranteed to finish. So
+    the hold-disarm check runs as its own task, and this keeps a strong
+    reference so the event loop cannot collect it mid-flight."""
+    task = asyncio.ensure_future(coro)
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+    return task
+
+
+async def disarm_stale_hold(st: SwapState, tcanon, armed_at) -> bool:
+    """Drop the hysteresis hold left behind by a swap that never started.
+
+    `mark_swap()` arms the hold the moment a request TRIGGERS a swap, but the
+    swap itself is llama-swap's job, and that job can fail silently: a systemd
+    start killed inside the engine's ExecStartPre port guard, a start-limit
+    refusal, a wedged predecessor holding the engine's port. The hold then
+    outlives the swap that justified it, and it is self-sustaining — every
+    retry (the console's Load button, the next chat request naming another
+    model) triggers a fresh swap and re-arms 600s, so the box parks behind a
+    model that is not loaded and never was. Spec hit exactly that on
+    2026-12-18: "I tried loading qfn a few times, in different ways. Nothing
+    worked."
+
+    Only a model llama-swap does NOT track at all counts as "never started":
+    llama-swap lists a booting engine in /running with a non-ready state, so a
+    load still in flight keeps its hold (that hold is what protects a model
+    whose weights are still streaming from being evicted mid-load)."""
+    if armed_at is None or not tcanon:
+        return False
+    await asyncio.sleep(DISARM_SETTLE_S)   # let llama-swap's /running settle
+    if st.last_swap != armed_at:
+        return False              # somebody swapped since; their hold stands
+    await st.refresh(force=True)
+    tracked = {(st.resolve(n) or n) for n in st.loaded_raw}
+    if tcanon in tracked:
+        return False
+    st.last_swap = 0.0
+    write_lastswap(0.0)
+    log.info("swap did not start (%s absent from llama-swap /running): "
+             "hysteresis disarmed", tcanon)
+    return True
+
+
 async def decide(st: SwapState, body: bytes, backend_up_now=False, force=False):
     """Policy for a chat request. Returns (route, body):
 
@@ -1662,8 +1722,9 @@ async def handle(req: web.Request) -> web.StreamResponse:
         try:
             while route == "hold":
                 rem = st.hold_remaining()
-                log.info("swap held by hysteresis (%s, %.0fs left)",
-                         extract_model(body), rem)
+                log.info("swap held by hysteresis (wanted %s, loaded %s, "
+                         "%.0fs of %ds left)", extract_model(body),
+                         st.loaded_text, rem, int(SWAP_HOLD_S))
                 await asyncio.sleep(min(rem, PARK_WAKE_S) + 0.1)
                 if req.transport is None:
                     log.info("parked request abandoned by client (%s); no swap performed",
@@ -1778,6 +1839,14 @@ async def handle(req: web.Request) -> web.StreamResponse:
                             raise
                         resp = await forward_to(session, req, port_url, fwd_body)
                     st.invalidate()
+                    # A swap whose engine never started must not keep the GPU
+                    # slot hostage: llama-swap answered (often with a 500) and
+                    # moved on, while the hold this request armed parks every
+                    # later choice for the rest of SWAP_HOLD_S. Its own task:
+                    # this path gets torn down when a client hangs up, and the
+                    # check needs one more look at /running after that.
+                    if armed["at"] is not None:
+                        spawn_background(disarm_stale_hold(st, tcanon, armed["at"]))
                     return resp
                 finally:
                     if entry is not None:
