@@ -576,11 +576,14 @@ def test_page_only_calls_routes_the_console_serves():
 
 def test_power_shown_is_the_smart_plug_measurement():
     """Spec 2026-12-20: the Mac Pro's smart plug in Home Assistant replaced
-    the wall estimate ENTIRELY. The tile and the power chart must both carry
-    the plug reading and NOTHING else — no estimate key, no '~' hedge, and no
-    sensor-sum cosmetics smuggled back into the power UI."""
+    the wall estimate ENTIRELY, and the label is `power`, not `wall`. The tile
+    and the power chart must both carry the plug reading and NOTHING else —
+    no estimate key, no '~' hedge, and no sensor-sum cosmetics smuggled back
+    into the power UI."""
     html, js = _html_and_js()
-    assert ">wall<" in html, "the tile is a plain measurement now"
+    assert ">power<" in html, "the tile is labelled power"
+    assert ">wall<" not in html and "Power at the wall" not in html, \
+        "Spec 2026-12-20: the page never says 'wall'"
     assert "wall ~" not in html, "the estimate hedge is gone with the estimate"
     assert "s.wall_w" in js, "the tile shows the plug reading"
     assert "drawChart('power-chart','wall_w'" in js, \

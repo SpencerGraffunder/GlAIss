@@ -154,7 +154,7 @@
     <div class="stat w-model"><div class="label">loaded model</div><div class="value v-blue" id="stat-loaded">—</div></div>
     <div class="stat"><div class="label" title="Requests the engine is working on or streaming right now.">generating</div><div class="value v-accent" id="stat-busy">0</div></div>
     <div class="stat"><div class="label" title="Requests the door is holding back from the engine — held for a recent swap or an engine outage, waiting for their model to load, queued behind the running batch, parked for a disabled model, or outside its window.">waiting</div><div class="value" id="stat-wait">0</div></div>
-    <div class="stat"><div class="label" title="Measured at the Mac Pro's smart plug in Home Assistant — a real meter, not an estimate.">wall</div><div class="value" id="stat-power">—</div></div>
+    <div class="stat"><div class="label" title="Measured at the Mac Pro's smart plug in Home Assistant — a real meter, not an estimate.">power</div><div class="value" id="stat-power">—</div></div>
     <div class="stat"><div class="label">RAM</div><div class="value" id="stat-ram">—</div></div>
     <div class="stat"><div class="label">VRAM</div><div class="value" id="stat-vram">—</div></div>
     <div class="stat w-proxy" id="proxy-tile" title="Point harnesses at the door: http://IP:port/v1 (OpenAI-compatible). Click to copy."><div class="label">proxy</div><div class="value" id="proxy-endpoint">—</div></div>
@@ -201,7 +201,7 @@
     <div class="tabpane" id="pane-metrics">
       <div id="gpu-cards"></div>
       <div class="charts">
-        <div class="chart"><div class="chart-title" title="Real watts at the wall, measured by the Mac Pro's smart plug in Home Assistant (the box's ONLY power source — no estimates, no sensor math).">Power at the wall <span id="power-now" class="chart-value">—</span></div><canvas id="power-chart"></canvas></div>
+        <div class="chart"><div class="chart-title" title="Real watts, measured by the Mac Pro's smart plug in Home Assistant (the box's ONLY power source — no estimates, no sensor math).">Power <span id="power-now" class="chart-value">—</span></div><canvas id="power-chart"></canvas></div>
         <div class="chart"><div class="chart-title">Token speed <span id="tps-now" class="chart-value">—</span></div><canvas id="tps-chart"></canvas></div>
         <div class="chart"><div class="chart-title">System memory <span id="ram-now" class="chart-value">—</span></div><canvas id="ram-chart"></canvas></div>
         <div class="chart"><div class="chart-title">GPU memory <span id="vram-now" class="chart-value">—</span></div><canvas id="vram-chart"></canvas></div>
