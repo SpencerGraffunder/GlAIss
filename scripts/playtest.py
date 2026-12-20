@@ -214,6 +214,13 @@ CONTRACT_JS = """
     R.rowload_ok = /loading/.test(R.bootrow) && !/generating|prefill/.test(R.bootrow)
                 && /generating/.test(R.readyrow);
     R.rowload = { booting: R.bootrow, ready: R.readyrow };
+    // Issue #8: a unit that died on its own reads 'crashed' on the row —
+    // it outranks loaded/generating, which would claim a live engine.
+    const jobsBak2 = state.jobs; state.jobs = [];
+    R.crashrow = modelRowStatus({ name: 'Playtest Crash M', loaded: true,
+                                  crashed: true }, { system: {}, model: {} });
+    state.jobs = jobsBak2;
+    R.crash_ok = /crashed/.test(R.crashrow) && !/generating|prefill/.test(R.crashrow);
     state.logUnitSig = null;           // next real poll rebuilds from real rows
   } catch (e) { R.error = String(e); }
   document.documentElement.dataset.ptContract = JSON.stringify(R);
@@ -493,6 +500,8 @@ def run(url: str, out: Path) -> int:
                   contract.get("drop_ok"), str(contract.get("drop")))
             check("model row reads loading while the engine boots, generating once ready",
                   contract.get("rowload_ok"), str(contract.get("rowload"))[:200])
+        check("crashed engine row says 'crashed', not loaded/generating (issue #8)",
+              contract.get("crash_ok"), str(contract.get("crashrow"))[:200])
 
         # PHASE 4c — in-page dialogs: native modals are suppressed in the
         # Hermes plugin's sandboxed iframe, so the #dialog overlay must

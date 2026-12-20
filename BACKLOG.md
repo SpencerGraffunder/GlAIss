@@ -74,6 +74,17 @@ flips, with the commit/deploy reference.
 
 ## Fixed
 
+- **Crashed engines read `crashed` and the box heals itself (issue #8)**
+  (Spec, 2026-12-15; fixed 2026-12-18) — when an engine unit died on its own
+  the row still read `unloaded` and nothing came back. A systemd `failed`
+  unit is now a CRASH: the row wears the red `crashed` badge (vocabulary
+  extended, not bypassed), and the monitor reloads the most recently loaded
+  model (served model > lock > the door's last-model file). Operator intent
+  wins: an explicit Unload's 24 h hold suppresses the auto-load, as does that
+  model's on-demand/schedule gate; a 3-minute cooldown stops a crash loop
+  from being hammered. Status: PR open (`agent/issue-8`); console restart is
+  Spec's call.
+
 - **Playtest long-name check went red on main** — it hard-counted exactly ONE
   queue card containing "Abliterated", but the quant-agnostic rename
   (2026-12-14) made the REAL model name carry that word too, so the live
