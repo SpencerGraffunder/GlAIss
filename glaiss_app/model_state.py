@@ -361,7 +361,89 @@ def read_token_stats(path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
             "updated_at": row.get("updated_at"),
         }
         entry.update(_averages(cum))
+        entry.update(_cost_rates(row.get("cost")))
         out[str(model).strip()] = entry
+    return out
+
+
+# Electricity price for the cost tracker (Spec 2026-12-20: "$.13 per kWh").
+PRICE_KWH_DEFAULT = 0.13
+
+
+def price_kwh() -> float:
+    try:
+        return float(os.environ.get("GLAISS_PRICE_KWH", PRICE_KWH_DEFAULT))
+    except ValueError:
+        return PRICE_KWH_DEFAULT
+
+
+def _cost_rates(cost_raw: Any) -> Dict[str, Optional[float]]:
+    """API-style cost per MILLION tokens from measured energy only.
+
+    Inputs are all measurements: the plug's Wh attributed to this model while
+    its engine worked (`cost.wh`), the OBSERVED-window phase durations and
+    token counts the fold keeps beside it (`cost.pms/dms/out` — deliberately
+    NOT `cum`, which is seeded from the engine's whole run including time we
+    never watched; dividing window energy by lifetime tokens would dilute the
+    rates toward zero), plus the regression sums that split prompt-window
+    time into fresh-compute vs cache-load per token. Prompt-window energy
+    splits by the engine's measured phase durations; inside the prompt
+    window, per-token time a/b (ms/token) comes from least squares over
+    (fresh, cached) pairs — mixed windows are unavoidable, and this is the
+    unbiased split of measured pairs. No idle baseline is subtracted, so
+    these are upper bounds including the box's share of overhead while
+    serving. $/M = J/token x 1e6 / 3.6e6 x price.
+    """
+    out: Dict[str, Optional[float]] = {
+        "cost_wh": None, "cost_input_per_m": None,
+        "cost_cached_per_m": None, "cost_output_per_m": None,
+        "cost_price_kwh": price_kwh(),
+    }
+    if not isinstance(cost_raw, dict):
+        return out
+
+    def num(v: Any) -> float:
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+    wh = num(cost_raw.get("wh"))
+    pms = num(cost_raw.get("pms"))
+    dms = num(cost_raw.get("dms"))
+    out_tokens = num(cost_raw.get("out"))
+    if wh <= 0:
+        return out
+    out["cost_wh"] = round(wh, 3)
+    if (pms + dms) <= 0:
+        # Energy banked but no phase time observed yet (live-busy-only
+        # windows): show the Wh, but a rate would be a guess — show none.
+        return out
+    price = price_kwh()
+
+    def dollars_per_m(j_per_token: float) -> float:
+        return j_per_token * 1e6 / 3.6e6 * price
+
+    if dms > 0 and out_tokens > 0:
+        wh_decode = wh * dms / (pms + dms)
+        out["cost_output_per_m"] = round(dollars_per_m(wh_decode * 3600.0 / out_tokens), 4)
+    if pms > 0:
+        wh_prompt = wh * pms / (pms + dms)
+        j_per_ms = wh_prompt * 3600.0 / pms          # Wh->J over measured ms
+        nn, nr, rr = num(cost_raw.get("nn")), num(cost_raw.get("nr")), num(cost_raw.get("rr"))
+        np_, rp = num(cost_raw.get("np")), num(cost_raw.get("rp"))
+        det = nn * rr - nr * nr
+        if det > 1e-9 and rr > 0:
+            a = (np_ * rr - rp * nr) / det           # ms per fresh token
+            b = (rp * nn - np_ * nr) / det           # ms per cached token
+        elif nn > 0:
+            a, b = np_ / nn, 0.0                     # only fresh windows seen
+        elif rr > 0:
+            a = b = rp / rr                          # only cached windows seen
+        else:
+            a = b = 0.0
+        a, b = max(a, 0.0), max(b, 0.0)
+        if a > 0:
+            out["cost_input_per_m"] = round(dollars_per_m(a * j_per_ms), 4)
+        if b > 0:
+            out["cost_cached_per_m"] = round(dollars_per_m(b * j_per_ms), 4)
     return out
 
 
@@ -386,12 +468,18 @@ def _averages(cum: Dict[str, Any]) -> Dict[str, Optional[float]]:
 # names; "since" is the process start and identifies the run).
 _TOTAL_COUNTERS = ("requests", "prompt_tokens", "reused", "output_tokens", "prompt_ms", "decode_ms")
 
+# Zigbee plug report period (~60 s) plus slack: energy a poll window reports
+# may cover work that finished up to this long ago (see fold_engine_totals).
+PLUG_LAG_S = 90.0
+
 
 def fold_engine_totals(
     model: Optional[str],
     totals: Optional[Dict[str, Any]],
     live_pair: Optional[Dict[str, Any]] = None,
     *,
+    energy_wh: float = 0.0,
+    live_busy: bool = False,
     path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Fold the engine's lifetime counters into the model's all-time sums.
@@ -405,6 +493,18 @@ def fold_engine_totals(
     serving for days gets a meaningful average the first time we look). The
     few seconds of a crashed engine's output between the last fold and its
     death are lost by design; the reset button zeroes a model's sums.
+
+    ENERGY (Spec 2026-12-20): `energy_wh` is the smart plug's own kWh-counter
+    delta for this poll window — already integrated, no W×t guesswork. It is
+    attributed to this model ONLY when the engine actually worked this window
+    (counter delta or a live request through the door), so idle-but-loaded
+    time costs nothing and NO baseline is subtracted: measured plug energy,
+    served tokens, no compensation. The baseline fold (first sight of a run)
+    takes NO energy — its "delta" is the whole past lifetime, not this window.
+    While at it, the fold accumulates least-squares sums regressing the
+    engine-reported prompt_ms on (fresh tokens, cached tokens) — pure
+    arithmetic over measured pairs — which lets the reader split the measured
+    prompt-window energy into API-style fresh-input vs cached-input rates.
     """
     if not model or not isinstance(totals, dict) or totals.get("requests") is None:
         return {}
@@ -446,6 +546,53 @@ def fold_engine_totals(
             if live_pair.get(key) is not None:
                 last[key] = float(live_pair[key])
         row["last"] = last
+    # --- cost fold: plug energy + time-vs-tokens regression sums ------------
+    if same_run:
+        cost = row.get("cost")
+        if isinstance(cost, dict) and "pms" not in cost:
+            # LEGACY (2026-12-20 first cut): wh banked before the observed-
+            # window sums existed — energy with no paired phase times would
+            # inflate every rate. Drop it and start the cost fresh; speed
+            # history (cum) is untouched.
+            cost = None
+        if not isinstance(cost, dict):
+            cost = {k: 0.0 for k in ("wh", "nn", "nr", "rr", "np", "rp",
+                                     "pms", "dms", "out")}
+        worked = (delta["requests"] > 0 or delta["prompt_ms"] > 0
+                  or delta["decode_ms"] > 0 or delta["output_tokens"] > 0
+                  or delta["prompt_tokens"] > 0 or delta["reused"] > 0 or live_busy)
+        if worked:
+            cost["last_work_ts"] = _now()
+        # The zigbee plug reports energy ~once a minute in 5-10 Wh steps, so
+        # the kWh delta of a worked burst usually APPEARS slightly after the
+        # work. Charge a window's plug energy when this model worked in it OR
+        # within the last PLUG_LAG_S (one report period + slack): still the
+        # plug's own real energy, just attributed to the model that actually
+        # caused it instead of dropped on the floor. Deeper idle stays free.
+        recent_work = (_now() - num(cost.get("last_work_ts"))) <= PLUG_LAG_S
+        if (worked or recent_work) and isinstance(energy_wh, (int, float)) and energy_wh > 0:
+            cost["wh"] += float(energy_wh)
+        d_read = max(0.0, delta["prompt_tokens"] - delta["reused"])
+        d_reused = max(0.0, delta["reused"])
+        d_pms = max(0.0, delta["prompt_ms"])
+        d_dms = max(0.0, delta["decode_ms"])
+        d_out = max(0.0, delta["output_tokens"])
+        # OBSERVED-window sums, deliberately separate from `cum`: cum is
+        # seeded from the engine's whole run (including time before we were
+        # watching), while cost.wh covers only what we measured. Rates divide
+        # the two, so both sides must cover the SAME period — the cost-local
+        # sums are that period.
+        cost["pms"] = num(cost.get("pms")) + d_pms
+        cost["dms"] = num(cost.get("dms")) + d_dms
+        cost["out"] = num(cost.get("out")) + d_out
+        if d_pms > 0 and (d_read > 0 or d_reused > 0):
+            # Δp = a·fresh + b·cached  (a,b are ms/token) — normal equations
+            cost["nn"] += d_read * d_read
+            cost["nr"] += d_read * d_reused
+            cost["rr"] += d_reused * d_reused
+            cost["np"] += d_read * d_pms
+            cost["rp"] += d_reused * d_pms
+        row["cost"] = cost
     row["updated_at"] = _now()
     models[model] = row
     payload = {"version": 2, "models": models, "updated_at": _now()}

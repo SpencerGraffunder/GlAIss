@@ -55,25 +55,14 @@ class ControlJob:
         }
 
 
-# Wall-power estimate from the internal measurement (RAPL CPU package + GPU
-# board draw). The OS-visible sum misses exactly what a wall meter adds: PSU
-# and VRM conversion losses, plus motherboard, RAM, drives, fans and standby
-# rails. Calibrated 2026-11-25 against Spec's wall meter: at idle the box
-# draws 150-170 W at the wall while the sensors sum ~30 W — the constant is
-# that ~125 W always-on floor (this machine's board+8DIMM+drives+PSU quiescent
-# are big), the 10% factor tracks PSU/VRM losses that grow with real load.
-# Known wobble: sensor-side idle itself swings 30-70 W with GPU clock states,
-# so the estimate reads ~5-30 W off at deep idle but tracks well under load.
-# Surfaced as an ESTIMATE, never as a measurement.
-AC_LOSS_FACTOR = 1.10
-AC_ALWAYS_ON_W = 125.0
-
-
-def estimate_wall_power(internal_w):
-    """None stays None; anything measurable becomes the calibrated AC estimate."""
-    if internal_w is None:
-        return None
-    return round(float(internal_w) * AC_LOSS_FACTOR + AC_ALWAYS_ON_W, 1)
+# Wall power is MEASURED, not estimated: the Zigbee smart plug "Mac Pro" in
+# Home Assistant is the ONLY wall source for this box (Spec 2026-12-20:
+# "Only use that — no estimates, no compensation, no other readings"). The
+# retired sensor-based estimate (internal x1.10 + 125 W, calibrated against a
+# wall meter 2026-11-25) has been deleted with its constants — a real meter
+# replaced it. In-box sensor sums stay in history as internals only; they
+# must never surface as "wall".
+WALL_STALE_S = 120.0
 
 
 class History:
@@ -88,7 +77,7 @@ class History:
             "cpu_power_w": system.get("cpu_power_w"),
             "gpu_power_w": system.get("gpu_power_w"),
             "system_power_w": system.get("system_power_w"),
-            "system_power_ac_w": system.get("system_power_ac_w"),
+            "wall_w": system.get("wall_w"),
             "cpu_util_percent": system.get("cpu_util_percent"),
             "ram_used_bytes": system.get("ram_used_bytes"),
             "ram_total_bytes": system.get("ram_total_bytes"),
@@ -526,6 +515,11 @@ class Monitor:
         # cooldown may try again), plus the last decision for the debug view.
         self._crash_autoload: Optional[Dict[str, Any]] = None
         self.crash_autoload_last: Optional[Dict[str, Any]] = None
+        # Smart-plug kWh counter from the previous poll: {"kwh","at"}; the
+        # plug's own counter is already integrated, so cost folds are exact
+        # deltas (Spec 2026-12-20: plug-only energy, no W×t samples).
+        self._plug_prev: Optional[Dict[str, Any]] = None
+        self._plug_energy_wh: float = 0.0
         self.running = False
 
     def hub(self):
@@ -628,7 +622,26 @@ class Monitor:
             system_power = rapl_w
         elif gpu_power is not None:
             system_power = gpu_power
-        system_power_ac = estimate_wall_power(system_power)
+        # THE wall reading: smart plug "Mac Pro" via Home Assistant. No
+        # estimate, no sensor math — stale reads show as None, never a guess.
+        plug = await C.ha_plug()
+        _plug_age = plug.get("power_age_s")
+        wall_w = plug.get("power_w")
+        if wall_w is not None and (_plug_age is None or _plug_age > WALL_STALE_S):
+            wall_w = None
+        # Sample the kWh counter on EVERY poll, whether or not an engine is
+        # up: if sampling waited for the fold path, an engine gap would let
+        # one window's delta survive into a much later fold and charge energy
+        # the loaded model never spent. The delta is taken right here —
+        # previous poll's sample -> this poll's sample — and stashed for the
+        # fold below, which runs in the same snapshot.
+        self._plug_energy_wh = 0.0
+        if plug.get("ok") and plug.get("energy_kwh") is not None:
+            kwh_now = float(plug["energy_kwh"])
+            prev = self._plug_prev
+            self._plug_prev = {"kwh": kwh_now, "at": time.time()}
+            if prev is not None and kwh_now >= prev["kwh"]:
+                self._plug_energy_wh = (kwh_now - prev["kwh"]) * 1000.0
 
         lock = state.read_lock()
         manual = state.read_manual()
@@ -769,9 +782,15 @@ class Monitor:
         # into the console's persisted per-model sums, once per token per poll.
         if current_loaded_model and engine.get("ok"):
             try:
+                # Energy for THIS poll window comes from the plug's own kWh
+                # counter (differenced at sample time above). Attributed only
+                # if the engine worked this window — or within the plug's
+                # report lag (fold enforces), so deep idle costs nothing.
                 state.fold_engine_totals(
                     current_loaded_model, engine.get("totals"),
-                    {"decode_tps": engine.get("decode_tps"), "prefill_tps": engine.get("prefill_tps")})
+                    {"decode_tps": engine.get("decode_tps"), "prefill_tps": engine.get("prefill_tps")},
+                    energy_wh=self._plug_energy_wh,
+                    live_busy=bool(waitroom.get("inflight_requests")))
             except Exception:
                 pass
             # The cache above was read BEFORE this fold — reload so the loaded
@@ -783,6 +802,11 @@ class Monitor:
             row["avg_decode_tps"] = cached.get("avg_decode_tps")
             row["avg_prefill_tps"] = cached.get("avg_prefill_tps")
             row["stats_requests"] = cached.get("requests")
+            row["cost_wh"] = cached.get("cost_wh")
+            row["cost_input_per_m"] = cached.get("cost_input_per_m")
+            row["cost_cached_per_m"] = cached.get("cost_cached_per_m")
+            row["cost_output_per_m"] = cached.get("cost_output_per_m")
+            row["cost_price_kwh"] = cached.get("cost_price_kwh")
             lt = load_times.get(row.get("unit") or "") or {}
             row["last_load_seconds"] = lt.get("seconds")
             row["last_load_at"] = lt.get("at")
@@ -821,6 +845,8 @@ class Monitor:
                 "registry": {"ok": self.registry_error is None, "error": self.registry_error, "models": len(self.registry_models)},
                 "gpu": {"ok": bool(gpus), "error": gpu_error},
                 "cpu_power": {"ok": rapl_w is not None, "error": rapl_error},
+                "ha_plug": {"ok": bool(plug.get("ok")), "error": plug.get("error"),
+                            "partial_error": plug.get("partial_error")},
                 "engine": {"ok": bool(engine.get("ok")), "error": engine.get("error"),
                            "port": loaded_row.get("port")},
                 "journal": self.journal.status,
@@ -851,13 +877,12 @@ class Monitor:
                 "cpu_power_domains": rapl_domains,
                 "gpu_power_w": round(gpu_power, 2) if gpu_power is not None else None,
                 "system_power_w": system_power,
-                "system_power_label": "CPU package + GPU board draw (sensors only)",
-                "system_power_ac_w": system_power_ac,
-                "system_power_ac_label": (
-                    "Estimated wall draw: internal x1.10 + 125 W — PSU/VRM losses plus "
-                    "the always-on board, RAM, drives and fans. Calibrated against the "
-                    "wall meter 2026-11-25 (idle: sensors ~30 W vs wall 150-170 W). "
-                    "An estimate, not a measurement."),
+                "system_power_label": "CPU package + GPU board draw (sensors only, internals — NOT wall)",
+                "wall_w": wall_w,
+                "wall_age_s": plug.get("power_age_s"),
+                "wall_error": plug.get("error"),
+                "wall_source": ("measured at the smart plug 'Mac Pro' (Home Assistant, "
+                                "sensor.mac_pro_power)"),
                 "cpu_util_percent": cpu,
                 "load_1": load[0] if len(load) > 0 else None,
                 "load_5": load[1] if len(load) > 1 else None,

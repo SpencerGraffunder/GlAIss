@@ -574,18 +574,40 @@ def test_page_only_calls_routes_the_console_serves():
     assert not unknown, f"page calls routes that do not exist: {unknown}"
 
 
-def test_power_shown_is_the_wall_estimate():
-    """Spec 2026-11-25: the sensors sum only part of what the wall meter sees
-    (idle: ~30 W internal vs 150-170 W at the plug). The tile and the power
-    chart must both carry the calibrated ESTIMATE, and the tile is labelled
-    'wall ~' so nobody mistakes it for a measurement."""
+def test_power_shown_is_the_smart_plug_measurement():
+    """Spec 2026-12-20: the Mac Pro's smart plug in Home Assistant replaced
+    the wall estimate ENTIRELY. The tile and the power chart must both carry
+    the plug reading and NOTHING else — no estimate key, no '~' hedge, and no
+    sensor-sum cosmetics smuggled back into the power UI."""
     html, js = _html_and_js()
-    assert ">wall ~<" in html, "the tile says this is an estimate at the wall"
-    assert "s.system_power_ac_w" in js, "the tile shows the wall estimate"
-    assert "drawChart('power-chart','system_power_ac_w'" in js, \
-        "the Metrics chart plots the wall estimate"
-    assert "sensors ${fmt(last.system_power_w,'W')}" in js, \
-        "the sensor-only sum stays visible next to the estimate, honestly labelled"
+    assert ">wall<" in html, "the tile is a plain measurement now"
+    assert "wall ~" not in html, "the estimate hedge is gone with the estimate"
+    assert "s.wall_w" in js, "the tile shows the plug reading"
+    assert "drawChart('power-chart','wall_w'" in js, \
+        "the Metrics chart plots the plug reading"
+    assert "system_power_ac" not in html and "system_power_ac" not in js, \
+        "the retired estimate must not be referenced by the page at all"
+
+
+def test_model_rows_price_tokens_like_an_api():
+    """Spec 2026-12-20: every model row carries cost per million tokens next
+    to the speed values, split input / cached input / output like a real AI
+    API bill — sourced only from the smart plug's kWh counter."""
+    html, js = _html_and_js()
+    assert ">Cost/M tok<" in html, "the catalog has a cost column beside Avg speed"
+    assert "Avg speed</th><th" in html, "the cost column sits next to the speed column"
+    assert "function modelCostText" in js
+    block = js.split("function modelCostText")[1].split("window.resetModelStats")[0]
+    assert "in <b>" in block and "cch <b>" in block and "out <b>" in block, \
+        "the cell bills input, cached input and output separately"
+    assert "cost_input_per_m" in block and "cost_cached_per_m" in block \
+        and "cost_output_per_m" in block
+    assert "smart plug" in block.lower(), "the tooltip says where the energy came from"
+    row = js.split("function renderModels")[1].split("function renderServices")[0]
+    assert "modelCostText(x)" in row and 'id="cst-${i}"' in row, \
+        "every rendered row emits its cost cell"
+    upd = js.split("function updateSpeedCells")[1].split("\nfunction ")[0]
+    assert "cst-" in upd, "live cost cells refresh in place like the speed cells"
 
 
 def test_live_progress_extrapolates_at_10_hz():

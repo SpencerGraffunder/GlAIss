@@ -154,7 +154,7 @@
     <div class="stat w-model"><div class="label">loaded model</div><div class="value v-blue" id="stat-loaded">—</div></div>
     <div class="stat"><div class="label" title="Requests the engine is working on or streaming right now.">generating</div><div class="value v-accent" id="stat-busy">0</div></div>
     <div class="stat"><div class="label" title="Requests the door is holding back from the engine — held for a recent swap or an engine outage, waiting for their model to load, queued behind the running batch, parked for a disabled model, or outside its window.">waiting</div><div class="value" id="stat-wait">0</div></div>
-    <div class="stat"><div class="label" title="Estimated wall draw, not a sensor reading — see hover.">wall ~</div><div class="value" id="stat-power">—</div></div>
+    <div class="stat"><div class="label" title="Measured at the Mac Pro's smart plug in Home Assistant — a real meter, not an estimate.">wall</div><div class="value" id="stat-power">—</div></div>
     <div class="stat"><div class="label">RAM</div><div class="value" id="stat-ram">—</div></div>
     <div class="stat"><div class="label">VRAM</div><div class="value" id="stat-vram">—</div></div>
     <div class="stat w-proxy" id="proxy-tile" title="Point harnesses at the door: http://IP:port/v1 (OpenAI-compatible). Click to copy."><div class="label">proxy</div><div class="value" id="proxy-endpoint">—</div></div>
@@ -188,7 +188,7 @@
           <h3>Model catalog</h3>
           <div class="banner" id="ondemand-warn"></div>
           <div class="toolbar"><button class="ghost" id="refresh-state">Refresh</button><span class="small" id="registry-status"></span></div>
-          <table><thead><tr><th>Model</th><th>Engine</th><th>State</th><th title="All-time average prefill/decode speed for this model (whole t/s), measured across every run the console has watched and persisted — shown even while the model is unloaded. Reset forgets the history and starts fresh.">Avg speed</th><th title="On = the waitroom may load this model by itself when a request asks for it. Off = a request naming it waits in the queue until you turn it back on or load it by hand.">On demand</th><th title="Daily window during which the waitroom may load this model. Outside it, requests park and run when the window opens.">Window</th><th>Actions</th></tr></thead><tbody id="models-body"></tbody></table>
+          <table><thead><tr><th>Model</th><th>Engine</th><th>State</th><th title="All-time average prefill/decode speed for this model (whole t/s), measured across every run the console has watched and persisted — shown even while the model is unloaded. Reset forgets the history and starts fresh.">Avg speed</th><th title="Electricity cost per million tokens (smart-plug measurement x $0.13/kWh), API-style: in = fresh prompt tokens, cch = cache-loaded prompt tokens, out = generated tokens. Charged only while the model's engine worked.">Cost/M tok</th><th title="On = the waitroom may load this model by itself when a request asks for it. Off = a request naming it waits in the queue until you turn it back on or load it by hand.">On demand</th><th title="Daily window during which the waitroom may load this model. Outside it, requests park and run when the window opens.">Window</th><th>Actions</th></tr></thead><tbody id="models-body"></tbody></table>
         </section>
       </div>
     </div>
@@ -201,7 +201,7 @@
     <div class="tabpane" id="pane-metrics">
       <div id="gpu-cards"></div>
       <div class="charts">
-        <div class="chart"><div class="chart-title" title="Estimated wall draw (internal x1.10 + 125 W): PSU/VRM losses plus the always-on board, RAM, drives and fans — at idle the sensors alone read only ~30 W of the ~160 W this box pulls.">Power at the wall ~ <span id="power-now" class="chart-value">—</span></div><canvas id="power-chart"></canvas></div>
+        <div class="chart"><div class="chart-title" title="Real watts at the wall, measured by the Mac Pro's smart plug in Home Assistant (the box's ONLY power source — no estimates, no sensor math).">Power at the wall <span id="power-now" class="chart-value">—</span></div><canvas id="power-chart"></canvas></div>
         <div class="chart"><div class="chart-title">Token speed <span id="tps-now" class="chart-value">—</span></div><canvas id="tps-chart"></canvas></div>
         <div class="chart"><div class="chart-title">System memory <span id="ram-now" class="chart-value">—</span></div><canvas id="ram-chart"></canvas></div>
         <div class="chart"><div class="chart-title">GPU memory <span id="vram-now" class="chart-value">—</span></div><canvas id="vram-chart"></canvas></div>
@@ -656,8 +656,8 @@ function renderMonitor(d) {
   // Kept for the Metrics tab's "tps now" readout (the top-bar tiles are gone).
   if (s.prefill_tps != null) state.lastPrefill = s.prefill_tps;
   if (s.decode_tps != null) state.lastDecode = s.decode_tps;
-  $('stat-power').textContent = s.system_power_ac_w == null ? '—' : fmt(s.system_power_ac_w, ' W ~');
-  $('stat-power').title = `${s.system_power_ac_label||''}\nSensors read ${fmt(s.system_power_w, ' W')} (CPU package + GPU board).`;
+  $('stat-power').textContent = s.wall_w == null ? '—' : fmt(s.wall_w, ' W');
+  $('stat-power').title = s.wall_w == null ? (s.wall_error ? `Smart plug unreadable: ${s.wall_error}` : 'No fresh smart-plug reading.') : `Measured at the smart plug 'Mac Pro' (Home Assistant) ${Math.round(s.wall_age_s||0)}s ago.`;
   $('stat-ram').textContent=fracGB(s.ram_used_bytes, s.ram_total_bytes);
   // VRAM passes nulls through like RAM: a missing collector must read "—",
   // never a confident 0/0 GB (Spec's UI audit 2026-12-04).
@@ -751,6 +751,26 @@ function modelSpeedText(x) {
   return { html: `avg dec <b>${dec}</b> · avg pp <b>${pp}</b>${reqs}`, title };
 }
 
+function moneyPerM(v) {
+  if (v == null) return '—';
+  const d = v >= 0.1 ? 2 : (v >= 0.001 ? 3 : 4);
+  return `$${(+v).toFixed(d)}`;
+}
+
+function modelCostText(x) {
+  // Electricity cost per MILLION tokens, API-style (Spec 2026-12-20): the
+  // smart plug's own kWh counter is the ONLY energy source — attributed to
+  // this model while its engine worked, split input/cached/output from the
+  // engine's measured phase times and fresh-vs-cached token counts. No idle
+  // baseline is subtracted, so read these as upper bounds (the box's whole
+  // serving draw is charged, overhead included).
+  const i = moneyPerM(x.cost_input_per_m), c = moneyPerM(x.cost_cached_per_m), o = moneyPerM(x.cost_output_per_m);
+  const price = x.cost_price_kwh == null ? '0.13' : (+x.cost_price_kwh).toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+  const wh = x.cost_wh == null ? '' : ` ${(+x.cost_wh).toFixed(1)} Wh measured.`;
+  const title = `Cost per million tokens at $${price}/kWh, measured at the smart plug: in = fresh prompt tokens, cch = cache-loaded prompt tokens, out = generated tokens.${wh} Energy attributed only while this model's engine worked (idle costs nothing); no idle-baseline subtraction, so these are upper bounds including box overhead while serving.`;
+  return { html: `in <b>${i}</b> · cch <b>${c}</b> · out <b>${o}</b>`, title };
+}
+
 window.resetModelStats = async (name) => {
   if (!await dlgConfirm(`Forget all measured speed history for ${name}? Averages restart from the next request.`)) return;
   try {
@@ -805,17 +825,19 @@ function renderModels(d){
   $('models-body').innerHTML=rows.map((x,i)=>{
     const on = x.on_demand!==false;
     const sp = modelSpeedText(x);
+    const ct = modelCostText(x);
     return `<tr><td><b>${esc(x.name)}</b>${x.unlisted?' <span class="small">unlisted</span>':''}<div class="small">${(x.aliases||[]).slice(0,3).map(esc).join(' · ')}</div></td>`
      +`<td>${esc(x.unit||'?')}<div class="small">:${x.port||'?'} · ${x.text===false?'media':'text'}</div></td>`
      +`<td>${modelRowStatus(x,d)}<div class="small">${esc(x.current_version||'')}</div></td>`
      +`<td><span id="spd-${i}" title="${esc(sp.title)}">${sp.html}</span> <button class="mini" title="Forget this model's measured speed history" onclick='resetModelStats(${jsAttr(x.name)})'>reset</button></td>`
+     +`<td><span id="cst-${i}" class="small" title="${esc(ct.title)}">${ct.html}</span></td>`
      +`<td class="oncol"><input type="checkbox" ${on?'checked':''} aria-label="Load ${esc(x.name)} on demand" onchange='setOnDemand(${jsAttr(x.name)},this.checked)'></td>`
      +`<td>${modelWindowCell(x)}</td>`
      +`<td>${modelActions(x)}</td></tr>`;
-  }).join('')||'<tr><td colspan=7>No registry models found.</td></tr>';
+  }).join('')||'<tr><td colspan=8>No registry models found.</td></tr>';
 }
 
-function updateSpeedCells(rows){ rows.forEach((x,i)=>{ const el=document.getElementById('spd-'+i); if(!el)return; const t=modelSpeedText(x); if(el.innerHTML!==t.html) el.innerHTML=t.html; if(el.title!==t.title) el.title=t.title; }); }
+function updateSpeedCells(rows){ rows.forEach((x,i)=>{ const el=document.getElementById('spd-'+i); if(el){ const t=modelSpeedText(x); if(el.innerHTML!==t.html) el.innerHTML=t.html; if(el.title!==t.title) el.title=t.title; } const ce=document.getElementById('cst-'+i); if(ce){ const k=modelCostText(x); if(ce.innerHTML!==k.html) ce.innerHTML=k.html; if(ce.title!==k.title) ce.title=k.title; } }); }
 
 function renderServices(rows){ $('service-count').textContent=rows.length; $('services-body').innerHTML=rows.map(r=>{ const logs=r.logs||{}, err=logs.error||0, warn=logs.warn||0; return `<tr><td><b>${esc(r.display)}</b><div class="small">${esc(r.display_label||r.unit||'synthetic process')}</div></td><td>${badge(r.state, ['active','process-active'].includes(r.state)?'loaded':(r.state==='inactive'?'':'error'))}<div class="small">${esc(r.sub_state||'')} · ${r.restarts??0} restarts</div></td><td class="num">${r.main_pid||'—'}</td><td class="num">${fmt(r.cpu_percent,'%')}</td><td class="num">${fmt(r.rss_mib,' MiB')}</td><td class="num">${fmt(r.vram_mib,' MiB')}</td><td class="num ${err?'v-err':warn?'v-warn':''}">${err}/${warn}</td><td class="small" title="${esc((logs.last||{}).text||'')}">${esc(((logs.last||{}).text||'—').slice(0,100))}</td></tr>`}).join('');
   // Rebuild whenever the service SET changes (signature compare, not a
@@ -1048,8 +1070,8 @@ function drawTokenChart(){
   g.fillStyle='#5aa9e6'; g.textAlign='right'; g.fillText('prefill t/s', x1, 10);
 }
 
-function renderCharts(){ if(state.activeTab!=='metrics')return; const x=state.history.samples||[], last=x[x.length-1]||{}; const pp=lastHistoryValue('prefill_tps') ?? state.lastPrefill; const dec=lastHistoryValue('decode_tps') ?? state.lastDecode; $('power-now').textContent=fmt(last.system_power_ac_w,' W ~')+(last.system_power_w!=null?` · sensors ${fmt(last.system_power_w,'W')}`:''); $('tps-now').textContent=`dec ${fmt(dec)} · pp ${fmt(pp)}`; $('ram-now').textContent=bytes(last.ram_used_bytes); $('vram-now').textContent=`${fmt(last.vram_used_mib,' MiB')}`;
-  drawChart('power-chart','system_power_ac_w','#e0ad43'); drawTokenChart(); drawChart('ram-chart','ram_used_bytes','#5aa9e6',last.ram_total_bytes); drawChart('vram-chart','vram_used_mib','#c07de6',last.vram_total_mib);
+function renderCharts(){ if(state.activeTab!=='metrics')return; const x=state.history.samples||[], last=x[x.length-1]||{}; const pp=lastHistoryValue('prefill_tps') ?? state.lastPrefill; const dec=lastHistoryValue('decode_tps') ?? state.lastDecode; $('power-now').textContent=fmt(last.wall_w,' W'); $('tps-now').textContent=`dec ${fmt(dec)} · pp ${fmt(pp)}`; $('ram-now').textContent=bytes(last.ram_used_bytes); $('vram-now').textContent=`${fmt(last.vram_used_mib,' MiB')}`;
+  drawChart('power-chart','wall_w','#e0ad43'); drawTokenChart(); drawChart('ram-chart','ram_used_bytes','#5aa9e6',last.ram_total_bytes); drawChart('vram-chart','vram_used_mib','#c07de6',last.vram_total_mib);
 }
 async function poll(){ try{const d=await(await fetch('/api/state',{credentials:'include'})).json(); state.consoleOk=true; renderMonitor(d); const h=await(await fetch('/api/history?seconds=900',{credentials:'include'})).json(); state.history=h; renderCharts();}catch(e){state.consoleOk=false; updateOffline();} }
 

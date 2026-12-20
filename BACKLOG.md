@@ -19,6 +19,15 @@ flips, with the commit/deploy reference.
 
 ## Open (2026-12-18 batch, Spec)
 
+- **Wall power = the HA smart plug, plus $/M-token cost per model** — the
+  Mac Pro now runs through the Zigbee plug "Mac Pro" in Home Assistant
+  (sensor.mac_pro_power W + summation_delivered kWh counter). GlAIss must
+  show ONLY that reading (no estimates, no compensation, no in-box
+  sensors), and each model row carries API-style cost per million tokens
+  — input / cached input / output — at $0.13/kWh, energy taken from the
+  plug's own kWh counter. Test on the loaded model only; do not load
+  others.
+
 ## Fixed
 
 - **iPhone Home Screen shortcut has no GlAIss icon** — Safari's Add to
@@ -528,3 +537,22 @@ Swept past sessions for GlAIss asks that never completed:
   (`C.LLPC_SWAP_TO` — deployed collectors export only `MPU_SWAP_TO`); the
   repo copy is correct and syncs at the next `install.sh waitroom`. Status:
   fixed in this commit; staging + door restart remain Spec's call.
+
+## 2026-12-20
+
+- **Wall power must be the Mac Pro smart plug only + $/M-token cost rows**
+  (Spec). The HA plug "Mac Pro" (`sensor.mac_pro_power`) is now the console's
+  ONLY wall source — `estimate_wall_power`, `AC_LOSS_FACTOR`/`AC_ALWAYS_ON_W`
+  and `system_power_ac_w` are deleted; the tile reads `wall` and the chart
+  plots `wall_w`, blanking with a reason on stale/outage instead of guessing.
+  New `collectors.ha_plug()` also reads the plug's cumulative kWh counter and
+  the fold attributes its per-poll Wh to the loaded model only while the
+  engine worked (90 s plug-report-lag grace for late steps; deep idle free;
+  no idle-baseline subtraction — rates are upper bounds). Each model row gains
+  `Cost/M tok`: `in`/`cch`/`out` priced at `GLAISS_PRICE_KWH` (default 0.13),
+  energy split prompt-vs-decode by measured phase times over OBSERVED windows
+  only, fresh-vs-cached time split by least squares on (Δprompt_ms, fresh,
+  cached) pairs. Legacy `cost` dicts without observed-window sums migrate to
+  fresh (their Wh had no paired time base). Tested on the one loaded Qwen only
+  (Spec's scope); 135 console tests + 180/180 door + playtest `failures: []`.
+  Status: fixed in this commit (deployed `install.sh web`).

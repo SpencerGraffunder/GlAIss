@@ -142,15 +142,36 @@ trusted VPN network (in practice: Cloudflare Access on
   and a live journal console for the same units.
 - CPU package power, total GPU power, combined system power, RAM, VRAM, CPU and
   GPU utilization, decode t/s, and prefill t/s history.
-- **Wall-power estimate (2026-11-25).** The sensor sum (RAPL CPU package + GPU
-  board draw) misses what a wall meter also sees: PSU/VRM conversion losses and
-  the always-on board, RAM, drives and fans. `monitor.estimate_wall_power()`
-  publishes `system_power_ac_w = internal × 1.10 + 125 W` in the snapshot and
-  the history; the top-bar tile (`wall ~`) and the Metrics power chart use it.
-  Calibrated against Spec's wall meter: idle sensors ~30 W ↔ wall 150–170 W.
-  Deep-idle sensor readings themselves swing 30–70 W with GPU clock states, so
-  expect a few tens of watts of wobble at idle; it tracks well under load. It
-  is labelled an estimate (`~`) everywhere and is never a measurement.
+- **Wall power = the smart plug, measured (2026-12-20).** The Mac Pro sits on a
+  Zigbee smart plug in Home Assistant named "Mac Pro"; its `sensor.mac_pro_power`
+  (W) is the ONLY wall source the console shows — the 2026-11-25 sensor-based
+  estimate (internal × 1.10 + 125 W) and its constants are deleted, and no
+  in-box reading is added, compensated, or mixed in (Spec's standing rule).
+  `collectors.ha_plug()` fetches it (plus the cumulative energy counter, see
+  the cost tracker below) with a Bearer token from `GLAISS_HA_TOKEN_FILE`
+  (default `~/.hermes/secrets/hass_token`, mode 0600 — the console unit runs
+  as the same user, so the secret is never copied). The top-bar tile (`wall`)
+  and the Metrics power chart plot `system.wall_w`; a reading older than 120 s
+  or a Home Assistant outage shows blank with the reason in the tooltip —
+  never a guess. In-box sensor sums stay in history as internals only.
+- **Electricity cost per million tokens (2026-12-20).** Each model row shows
+  `$/M tok` beside the speed values, billing `in` (fresh prompt tokens),
+  `cch` (cache-loaded prompt tokens) and `out` (generated tokens) separately,
+  like a real AI API. The energy source is the plug's OWN cumulative counter
+  (`sensor.mac_pro_summation_delivered`, kWh — `total_increasing`, reports in
+  ~5–10 Wh steps about once a minute): the console differences it every poll
+  and folds the Wh into the loaded model only while its engine worked — or
+  within a 90 s report-lag grace right after work, so a burst's late-arriving
+  step lands on the model that caused it. Deep idle contributes nothing, and
+  no idle baseline is subtracted, so rates are honest upper bounds including
+  the box's overhead while serving. Energy divides between prompt and decode
+  by the engine's measured phase times (observed windows only, never the
+  whole-run `cum`), and inside the prompt window the fresh-vs-cached time
+  split is a least-squares solve of `Δprompt_ms ≈ a·fresh + b·cached` over
+  every observed window (mixed windows are unavoidable; this is the unbiased
+  split). `$/M = J/token × 10⁶ / 3.6×10⁶ × price`; price defaults to
+  `0.13` $/kWh (Spec's rate) via `GLAISS_PRICE_KWH`. Raw sums persist in
+  `model-token-stats.json` under each model's `cost` key.
 - **Per-GPU cards** from the engine's `hardware.gpus` block (utilization, memory,
   temperature, power) with `nvidia-smi` as fallback when an engine reports no
   hardware block; PCIe rx/tx are aggregate totals from the engine.
@@ -268,6 +289,11 @@ access to `http://<llpc-address>:8899/` still works for local debugging.
 | `LLAMA_SWAP_URL` | `http://127.0.0.1:8090` | running state and unload API |
 | `MPU_MODELS_PY` | `~/llama-swap/mpu_models.py` | model registry |
 | `GLAISS_MONITOR_POLL_S` | `2` | collector interval |
+| `GLAISS_PRICE_KWH` | `0.13` | electricity price for the $/M-token cost tracker |
+| `GLAISS_HA_URL` | `http://192.168.4.201:8123` | Home Assistant base URL (smart-plug power/energy) |
+| `GLAISS_HA_TOKEN_FILE` | `~/.hermes/secrets/hass_token` | file holding the HA long-lived token (0600) |
+| `GLAISS_HA_PLUG_POWER` | `sensor.mac_pro_power` | HA entity for instantaneous wall watts |
+| `GLAISS_HA_PLUG_ENERGY` | `sensor.mac_pro_summation_delivered` | HA entity for the plug's cumulative kWh |
 | `GLAISS_DISABLE_MONITOR_TASKS` | off | disable background collectors for tests |
 
 ## API

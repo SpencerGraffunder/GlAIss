@@ -29,6 +29,14 @@ def make_monitor(tmp_path: Path, monkeypatch):
     async def _active_run_cmd(cmd, timeout=5.0, text=True):
         return 0, "active\n", ""
     monkeypatch.setattr(collectors, "run_cmd", _active_run_cmd)
+
+    # Hermetic smart plug: a steady reading, and a kWh counter that never
+    # moves — tests that want energy deltas override or call the fold
+    # directly. Nothing in the suite may reach Home Assistant (offline rule).
+    async def _ha_plug():
+        return {"ok": True, "error": None, "power_w": 100.0, "energy_kwh": 1.0,
+                "power_age_s": 1.0, "energy_age_s": 1.0, "partial_error": None}
+    monkeypatch.setattr(collectors, "ha_plug", _ha_plug)
     monitor.install(c)
     m = c.app.state.glaiss_monitor
     m.registry_models = [
@@ -528,19 +536,18 @@ def test_history_last_non_null_keeps_the_last_prefill():
     assert h.last_non_null("prefill_tps", "Qwen 3.8 Flash Next Q4") is None
 
 
-def test_wall_power_estimate_is_calibrated_and_carried_everywhere():
-    """Spec 2026-11-25: the wall meter at idle reads 150-170 W while the
-    sensors sum ~30 W. The console must surface an ESTIMATE that closes that
-    gap — internal x1.10 + 125 W — in the snapshot, the history (so the chart
-    plots it) and never invent it for a missing sensor read."""
-    assert monitor.estimate_wall_power(None) is None, "no sensor read, no guess"
-    assert monitor.estimate_wall_power(30) == round(30 * 1.10 + 125, 1)
-    assert monitor.estimate_wall_power(458.26) == round(458.26 * 1.10 + 125, 1)
+def test_wall_power_history_carries_the_plug_reading_for_the_chart():
+    """Spec 2026-12-20: the smart plug replaced the estimate entirely. The
+    history row must carry wall_w (what the chart plots) — and the retired
+    estimate must be gone from the module so nothing can resurrect it."""
+    assert not hasattr(monitor, "estimate_wall_power")
+    assert not hasattr(monitor, "AC_LOSS_FACTOR")
+    assert not hasattr(monitor, "AC_ALWAYS_ON_W")
     h = monitor.History()
-    h.add({"system": {"system_power_w": 30.0,
-                      "system_power_ac_w": monitor.estimate_wall_power(30.0)}})
-    assert h.samples[-1]["system_power_ac_w"] == 158.0, \
-        "the power chart plots the wall estimate, not the raw sensor sum"
+    h.add({"system": {"system_power_w": 30.0, "wall_w": 511.0}})
+    assert h.samples[-1]["wall_w"] == 511.0, \
+        "the power chart plots the plug measurement, not the raw sensor sum"
+    assert "system_power_ac_w" not in h.samples[-1]
 
 
 def test_outgoing_row_unloads_the_moment_another_engine_is_booting(tmp_path, monkeypatch):

@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -817,6 +818,76 @@ def parse_ninfer_metrics(text: Any, state: Optional[Dict[str, Any]],
                  "prev": {k: _v(k) for k in _NINFER_CORE},
                  "req_base": req_base, "last": last}
     return out, new_state
+
+
+HA_URL = os.environ.get("GLAISS_HA_URL", "http://192.168.4.201:8123").rstrip("/")
+HA_TOKEN_FILE = Path(os.environ.get(
+    "GLAISS_HA_TOKEN_FILE",
+    # The console unit runs as the same user that holds the Hermes HA token,
+    # so read it in place (0600, never world-copied) instead of duplicating a
+    # secret into /etc. Override with GLAISS_HA_TOKEN_FILE for other setups.
+    str(Path.home() / ".hermes/secrets/hass_token")))
+HA_PLUG_POWER_ENTITY = os.environ.get("GLAISS_HA_PLUG_POWER", "sensor.mac_pro_power")
+HA_PLUG_ENERGY_ENTITY = os.environ.get("GLAISS_HA_PLUG_ENERGY",
+                                       "sensor.mac_pro_summation_delivered")
+HA_TIMEOUT = 4.0
+
+
+def read_ha_token() -> Optional[str]:
+    try:
+        tok = HA_TOKEN_FILE.read_text(encoding="utf-8").strip()
+        return tok or None
+    except OSError:
+        return None
+
+
+def _ha_state_value(resp: Dict[str, Any]) -> tuple:
+    """(float|None, last_updated_iso|None) from a GET /api/states/<id> body."""
+    if not resp.get("ok") or not isinstance(resp.get("data"), dict):
+        return None, None
+    data = resp["data"]
+    try:
+        val = float(data.get("state"))
+    except (TypeError, ValueError):
+        val = None
+    return val, data.get("last_updated")
+
+
+async def ha_plug() -> Dict[str, Any]:
+    """THE wall power for this box: the Zigbee smart plug "Mac Pro" in Home
+    Assistant. Spec 2026-12-20: the plug reading is the ONLY power source —
+    no estimates, no compensation, no in-box sensor math. `power_w` renders
+    the tile; `energy_kwh` is the plug's own cumulative counter (already
+    integrated), so cost folds take exact deltas, never W×Δt samples."""
+    out: Dict[str, Any] = {"ok": False, "error": None, "power_w": None,
+                           "energy_kwh": None, "power_age_s": None, "energy_age_s": None}
+    token = read_ha_token()
+    if not token:
+        out["error"] = f"no HA token at {HA_TOKEN_FILE}"
+        return out
+    headers = {"Authorization": f"Bearer {token}"}
+    pw, en = await asyncio.gather(
+        http_json(f"{HA_URL}/api/states/{HA_PLUG_POWER_ENTITY}", headers=headers, timeout=HA_TIMEOUT),
+        http_json(f"{HA_URL}/api/states/{HA_PLUG_ENERGY_ENTITY}", headers=headers, timeout=HA_TIMEOUT))
+    w, w_iso = _ha_state_value(pw)
+    kwh, k_iso = _ha_state_value(en)
+    now = datetime.now(timezone.utc)
+    for iso, key in ((w_iso, "power_age_s"), (k_iso, "energy_age_s")):
+        if iso:
+            try:
+                out[key] = round((now - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds(), 1)
+            except ValueError:
+                pass
+    out["power_w"] = w
+    out["energy_kwh"] = kwh
+    errs = [e.get("error") for e in (pw, en) if not e.get("ok")]
+    if w is None and kwh is None:
+        out["error"] = errs[0] if errs else "plug entities unreadable"
+        return out
+    out["ok"] = True
+    if errs:
+        out["partial_error"] = errs[0]
+    return out
 
 
 async def engine_metrics(port: Optional[int], api_key: Optional[str] = None,

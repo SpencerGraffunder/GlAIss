@@ -531,3 +531,130 @@ def test_engine_metrics_dispatches_ninfer_to_the_text_parser():
         assert calls["json"] == 2, "other units keep the JSON /metrics path"
     finally:
         C.http_text, C.http_json = orig_t, orig_j
+
+
+# ---------------------------------------------------------------------------
+# Electricity cost per million tokens (smart-plug kWh x $/kWh). Spec
+# 2026-12-20: the Mac Pro's HA smart plug is the ONLY energy source — plug
+# counter deltas attributed to a model only while its engine worked, split
+# input / cached-input / output like a real AI API bills.
+# ---------------------------------------------------------------------------
+
+
+def _ct(since, req, prompt, reused, out, pms, dms):
+    return {"since": since, "requests": req, "prompt_tokens": prompt,
+            "reused": reused, "output_tokens": out,
+            "prompt_ms": pms, "decode_ms": dms}
+
+
+def _dollars_per_m(j_per_token, price=0.13):
+    return j_per_token * 1e6 / 3.6e6 * price
+
+
+def test_cost_scales_plug_wh_by_measured_phases_and_tokens(tmp_path):
+    """Exact synthetic history: 2.0 ms/token fresh, 0.1 ms/token cached,
+    10 ms/token decode; plug delivered 6 + 3 Wh across two worked windows.
+    Every rate must follow from those measured numbers alone."""
+    from glaiss_app import model_state as MS
+    stats = tmp_path / "stats.json"
+    since = 1000.0
+    # Baseline (first sight of the run): 1 req, 1000 prompt, 100 out,
+    # 2000/1000 ms. Energy is NEVER attributed to a period we didn't observe.
+    MS.fold_engine_totals("M", _ct(since, 1, 1000, 0, 100, 2000, 1000), path=stats,
+                          energy_wh=99.0)
+    r0 = MS.read_token_stats(path=stats)["M"]
+    assert r0["cost_wh"] is None, "baseline fold charges nothing, even if told Wh"
+    # Poll 1: +1000 FRESH prompt tokens over +2000 ms, +100 out over +1000 ms.
+    MS.fold_engine_totals("M", _ct(since, 2, 2000, 0, 200, 4000, 2000), path=stats,
+                          energy_wh=6.0)
+    # Poll 2: +1000 CACHED prompt tokens over +100 ms, +100 out over +1000 ms.
+    MS.fold_engine_totals("M", _ct(since, 3, 3000, 1000, 300, 4100, 3000), path=stats,
+                          energy_wh=3.0)
+    r = MS.read_token_stats(path=stats)["M"]
+    assert abs(r["cost_wh"] - 9.0) < 1e-9
+    # The regression split must recover the injected per-token phase times
+    # exactly, and the energy split must ride the OBSERVED windows only:
+    # pms 2000+100, dms 1000+1000, out 100+100 — the baseline hour stays out.
+    jms = 9.0 * (2100.0 / 4100.0) * 3600.0 / 2100.0   # prompt-window J/ms
+    # _cost_rates rounds dollars to 4 decimals; assert on that grid.
+    assert abs(r["cost_input_per_m"] - round(_dollars_per_m(2.0 * jms), 4)) < 1e-9
+    assert abs(r["cost_cached_per_m"] - round(_dollars_per_m(0.1 * jms), 4)) < 1e-9
+    assert abs(r["cost_output_per_m"]
+               - round(_dollars_per_m(9.0 * (2000.0 / 4100.0) * 3600.0 / 200), 4)) < 1e-9
+    assert r["cost_price_kwh"] == 0.13
+
+
+def test_cost_ignores_idle_windows_and_counts_live_door_requests(tmp_path):
+    """Idle-but-loaded time costs nothing; a window with no counter delta but
+    a live door request DOES (its energy is inside the plug delta)."""
+    from glaiss_app import model_state as MS
+    stats = tmp_path / "stats.json"
+    since = 1000.0
+    t = _ct(since, 1, 1000, 0, 100, 2000, 1000)
+    MS.fold_engine_totals("M", t, path=stats)
+    MS.fold_engine_totals("M", dict(t), path=stats, energy_wh=5.0)
+    assert MS.read_token_stats(path=stats)["M"]["cost_wh"] is None, \
+        "nothing worked in that window (and no recent work) — the Wh must not be charged"
+    MS.fold_engine_totals("M", dict(t), path=stats, energy_wh=4.0, live_busy=True)
+    assert abs(MS.read_token_stats(path=stats)["M"]["cost_wh"] - 4.0) < 1e-9
+
+
+def test_plug_report_lag_energy_lands_on_the_recent_worker(tmp_path):
+    """The plug steps kWh ~once a minute, so a burst's energy usually reports
+    just AFTER the work window closed. That energy is real and caused by this
+    model — it must be credited to it, not dropped. Past the lag window
+    (deep idle), the same delta is dropped."""
+    import json as _json
+    from glaiss_app import model_state as MS
+    stats = tmp_path / "stats.json"
+    since = 1000.0
+    t1 = _ct(since, 1, 1000, 0, 100, 2000, 1000)
+    t2 = _ct(since, 2, 2000, 0, 200, 4000, 2000)
+    MS.fold_engine_totals("M", t1, path=stats)
+    MS.fold_engine_totals("M", t2, path=stats)                 # worked, plug step 0
+    MS.fold_engine_totals("M", dict(t2), path=stats, energy_wh=7.0)  # step arrives late
+    assert abs(MS.read_token_stats(path=stats)["M"]["cost_wh"] - 7.0) < 1e-9, \
+        "the late step of a just-finished burst must be credited, not dropped"
+    # Age the last-work stamp past the lag window: deeper idle is free again.
+    data = _json.loads(stats.read_text())
+    data["models"]["M"]["cost"]["last_work_ts"] -= (MS.PLUG_LAG_S + 500)
+    stats.write_text(_json.dumps(data))
+    MS.fold_engine_totals("M", dict(t2), path=stats, energy_wh=8.0)
+    assert abs(MS.read_token_stats(path=stats)["M"]["cost_wh"] - 7.0) < 1e-9, \
+        "idle energy beyond the report lag belongs to no model — dropped"
+
+
+def test_monitor_reseed_after_console_restart_cannot_double_charge(tmp_path):
+    """Fresh process, persisted row: the engine snapshot rebaselines and the
+    monitor's first plug sample only RESEEDS the counter (energy_wh=0), so no
+    energy can be charged twice for the same stretch."""
+    from glaiss_app import model_state as MS
+    stats = tmp_path / "stats.json"
+    since = 1000.0
+    t1 = _ct(since, 1, 1000, 0, 100, 2000, 1000)
+    t2 = _ct(since, 2, 2000, 0, 200, 4000, 2000)
+    MS.fold_engine_totals("M", t1, path=stats)
+    MS.fold_engine_totals("M", t2, path=stats, energy_wh=6.0)
+    before = MS.read_token_stats(path=stats)["M"]["cost_wh"]
+    MS.fold_engine_totals("M", t2, path=stats, energy_wh=0.0)  # restart's first poll
+    after = MS.read_token_stats(path=stats)["M"]["cost_wh"]
+    assert after == before, "a reseeded plug counter must not grow the cost"
+
+
+def test_cost_follows_the_price_env_and_reset_clears_it(tmp_path, monkeypatch):
+    from glaiss_app import model_state as MS
+    stats = tmp_path / "stats.json"
+    since = 1000.0
+    MS.fold_engine_totals("M", _ct(since, 1, 1000, 0, 100, 2000, 1000), path=stats)
+    MS.fold_engine_totals("M", _ct(since, 2, 2000, 0, 200, 4000, 2000), path=stats,
+                          energy_wh=6.0)
+    base = MS.read_token_stats(path=stats)["M"]
+    monkeypatch.setenv("GLAISS_PRICE_KWH", "0.26")
+    doubled = MS.read_token_stats(path=stats)["M"]
+    assert doubled["cost_price_kwh"] == 0.26
+    assert abs(doubled["cost_output_per_m"] - 2 * base["cost_output_per_m"]) < 1e-9
+    monkeypatch.delenv("GLAISS_PRICE_KWH")
+    MS.reset_model_stats("M", path=stats)
+    r = MS.read_token_stats(path=stats).get("M")
+    assert r is None or r.get("cost_wh") is None, \
+        "reset forgets cost along with speed"
