@@ -191,7 +191,10 @@ class ControlManager:
     # the longest legit action: load runs swap-to.sh with a 2400s subprocess
     # timeout (+900s media health probe), unload is http 30s + 30x1s polling.
     QUEUED_DEADLINE_S = 60.0
-    RUNNING_DEADLINE_S = {"load": 3480.0, "unload": 180.0}
+    # unload worst case (issue #4): API 30s + direct systemctl stop 120s +
+    # 45x1s settle poll + margin. A deadline UNDER the real work reaps an
+    # honest job as 'failed' while it is still correctly waiting for systemd.
+    RUNNING_DEADLINE_S = {"load": 3480.0, "unload": 330.0}
     DEFAULT_RUNNING_DEADLINE_S = 600.0
 
     def reap_stale(self) -> List[ControlJob]:
@@ -364,16 +367,45 @@ class ControlManager:
             key = C.read_llama_swap_key()
             headers = {"Authorization": f"Bearer {key}"} if key else {}
             url = f"{C.LLAMA_SWAP_URL}/api/models/unload/{C.quote(catalog_name, safe='')}"
-            result = await C.http_json(url, headers=headers, timeout=30, method="POST")
-            if not result.get("ok"):
-                raise RuntimeError(str(result))
-            for _ in range(30):
-                running, _ = await C.llama_swap_running()
-                names = {r.get("model") for r in (running or {}).get("running", [])}
-                if catalog_name not in names:
-                    break
-                await asyncio.sleep(1)
-            return {"unload_api": result, "catalog_model": catalog_name}
+            # Issue #4 (2026-12-18): the API is the POLITE path (drain gate,
+            # engine-owned teardown) but it is not trustworthy alone —
+            # llama-swap's own stop died with `stop signal failed: exit status
+            # 1` on strata-swift (2026-12-15 13:07), and the operator was left
+            # with a WARN and a live engine. The button means "this model is
+            # unloaded": try the API, then PROVE it via the unit, and when the
+            # unit is still up stop it directly (mpu sudoers: NOPASSWD ALL)
+            # before the job may call itself done.
+            unit = (model_entry or {}).get("unit") or ""
+
+            async def _unit_state(u: str) -> str:
+                rc, out, _ = await C.run_cmd(
+                    ["systemctl", "show", u, "-p", "ActiveState", "--value"], timeout=5)
+                return (out or "").strip().lower() if rc == 0 else ""
+
+            unit_down = {"inactive", "failed"}
+            api = await C.http_json(url, headers=headers, timeout=30, method="POST")
+            job.detail["unload_api"] = api
+            if unit:
+                if await _unit_state(unit) not in unit_down:
+                    rc, out, err = await C.run_cmd(["sudo", "systemctl", "stop", unit], timeout=120)
+                    job.detail["direct_stop_rc"] = rc
+                    if rc != 0:
+                        job.detail["direct_stop_error"] = (err or out or "").strip()[-400:]
+                st = ""
+                for _ in range(45):
+                    st = await _unit_state(unit)
+                    if st in unit_down:
+                        break
+                    await asyncio.sleep(1)
+                job.detail["unit_state"] = st
+                if st not in unit_down:
+                    how = " + direct systemctl stop" if "direct_stop_rc" in job.detail else ""
+                    raise RuntimeError(
+                        f"{unit} is still {st or 'unknown'} after the unload API{how}"
+                        f" (api: {api}) — the engine did not come down")
+            elif not api.get("ok"):
+                raise RuntimeError(str(api))
+            return {"unload_api": api, "catalog_model": catalog_name, "unit": unit}
 
         return await self.start("unload", catalog_name, {"force": force, "break_lock": break_lock}, _do)
 
@@ -613,13 +645,52 @@ class Monitor:
                 loaded_unit = (C.resolve_registry_model(self.registry_models, item.get("model") or "") or {}).get("unit")
                 break
 
+        # Issue #9 (2026-12-18): the GPU slot holds exactly ONE engine. When
+        # B starts loading, llama-swap has already stopped A's engine — but
+        # the door's last-served still names A for the whole boot, so A's row
+        # claimed `loaded` for minutes over a dead engine (Spec: "it's not
+        # possible that A is still loaded"). A row may only claim loaded
+        # while its engine is actually up, and the engine's own /running view
+        # is the arbiter. An unreachable view (None) or a still-empty one
+        # (fresh boot / manual systemd start — collectors' own documented
+        # case) is NOT proof of absence, so the door's word survives there.
+        _run_entries = (running or {}).get("running") if isinstance(running, dict) else None
+        _engine_truth = _run_entries if isinstance(_run_entries, list) and _run_entries else None
+        _ready = {" ".join(str(e.get("model") or "").split()).lower()
+                  for e in _engine_truth if isinstance(e, dict) and e.get("state") == "ready"} \
+            if _engine_truth is not None else None
+        _name_key = lambda s: " ".join(str(s or "").split()).lower()
+        # Issue #4 (2026-12-18): the unit's own systemd state is the second
+        # arbiter — a finished Unload empties /running entirely, where the
+        # engine-view rule above stays silent; `inactive`/`failed` still
+        # proves the row must say unloaded. (Only consulted for the one row
+        # the door calls loaded, and only when no service row covers it.)
+        _svc_state = {str(r.get("unit") or ""): str(r.get("state") or "").lower()
+                      for r in services if r.get("unit")}
+
+        async def _unit_is_down(u: str) -> Optional[bool]:
+            st = _svc_state.get(u)
+            if st is None:
+                rc, out, _ = await C.run_cmd(
+                    ["systemctl", "show", u, "-p", "ActiveState", "--value"], timeout=4)
+                st = (out or "").strip().lower() if rc == 0 else ""
+            if not st or st == "unknown":
+                return None  # no trustworthy word (missing unit != engine down)
+            return st in {"inactive", "failed"}
+
         models = []
         for m in self.registry_models:
             name = m.get("name")
             manual_on = not state.on_demand_blocked(name, on_demand_disabled)
+            loaded = bool(current_loaded_model and current_loaded_model == name)
+            if loaded and _ready is not None and _name_key(name) not in _ready:
+                loaded = False
+            if loaded and m.get("unit"):
+                if await _unit_is_down(str(m["unit"])) is True:
+                    loaded = False
             models.append({
                 **m,
-                "loaded": bool(current_loaded_model and current_loaded_model == name),
+                "loaded": loaded,
                 "locked": bool(lock and state._normalize_model(lock.get("model")) == state._normalize_model(name)),
                 "on_demand": manual_on,
                 "allowed_now": manual_on and state.schedule_allows(name, schedule_windows),

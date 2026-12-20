@@ -129,6 +129,8 @@ def make_gate_app(st):
             return web.json_response(
                 {"error": {"message": "all inference is paused"}},
                 status=st.gate_chat_status)
+        if getattr(st, "gate_loads", False):
+            st.running = [body.get("model")]   # this load landed
         return web.json_response({"via": "gate", "model": body.get("model"),
                                   "echo": body})
 
@@ -222,6 +224,9 @@ class Harness:
             "WAITROOM_DEFAULT_FILE": self.default_file,
             "WAITROOM_LASTMODEL_FILE": self.lastmodel_file,
             "WAITROOM_PARK_WAKE_S": str(self.park_wake),
+            # The hold-disarm watchdog runs as a background task with a settle
+            # delay; tests must not wait out the production 2s.
+            "WAITROOM_DISARM_SETTLE_S": "0.05",
             "WAITROOM_INTENT_TTL_S": "43200",
             "WAITROOM_QUANTUM_S": str(self.quantum),
             "WAITROOM_QUANTUM_N": str(self.quantum_n),
@@ -898,6 +903,40 @@ async def t_cancel_before_first_byte_overrides():
         ck(s == 200 and b["model"] == DS, "cancel: corrected model served")
         ck(time.monotonic() - t0 < 1.5,
            "cancel: corrected model did NOT sit behind the 180s hold")
+
+
+async def t_failed_swap_disarms_hold():
+    """2026-12-18, Spec: "I tried loading qfn a few times, in different ways.
+    Nothing worked." The swap armed the hysteresis hold, llama-swap's engine
+    never started (systemd killed port-guard's wait inside the default 90s
+    TimeoutStartSec), and every retry re-armed 600s — so the box parked behind
+    a model that was never loaded, forever."""
+    async with Harness(running=[FLASH], hold=180.0, wait_s=30.0) as h:
+        h.st.gate_chat_status = 500        # llama-swap: upstream died at once
+        s, _ = await h.post_chat(Q27)
+        ck(s == 500, "failed-swap: the failure status still reaches the caller")
+        ck(h.st.gate_chats == [Q27], "failed-swap: the swap reached the gatekeeper")
+        ck(h.st.running == [FLASH], "failed-swap: the target never started")
+        await asyncio.sleep(0.4)           # the disarm is a background task
+        ck(float(open(h.lastswap_file).read()) == 0.0,
+           "failed-swap: the hold the failed swap armed was disarmed")
+        st = h.client.server.app["swap"]
+        ck(st.last_swap == 0.0, "failed-swap: the door's own hold is cleared")
+        route, _ = await W.decide(st, json.dumps({"model": DS}).encode())
+        ck(route != "hold", "failed-swap: a later choice is not parked")
+
+
+async def t_started_swap_keeps_hold():
+    """The disarm must not weaken a swap that DID start: the hold is what keeps
+    a freshly loaded model from being evicted by the next stray request."""
+    async with Harness(running=[FLASH], hold=180.0, wait_s=30.0) as h:
+        h.st.gate_loads = True                 # the gate's /running gains the model
+        s, b = await h.post_chat(Q27)
+        ck(s == 200 and b["model"] == Q27, "started-swap: the swap is served")
+        ck(h.st.running == [Q27], "started-swap: the target is now running")
+        await asyncio.sleep(0.4)               # the disarm task has settled
+        ck(float(open(h.lastswap_file).read()) > 0.0,
+           "started-swap: the hold for a real swap stays armed")
 
 
 async def t_cancel_parked_in_hold_never_swaps():

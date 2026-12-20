@@ -276,6 +276,7 @@ The console's entire HTTP surface — anything else is a 404:
 
 - `GET /` — console page
 - `GET /favicon.ico` — browser tab icon (generated liquid-glass bubble, TRANSPARENT outside the glass — RGBA multi-size .ico, 512px master as favicon.png)
+- `GET /apple-touch-icon.png` — iPhone Home Screen shortcut icon (the same bubble composited over the page background, since iOS paints transparency black; linked via `rel=apple-touch-icon` in the head)
 - `GET /ws` — websocket: `monitor`, `control_job`, `waitroom_event` pushes
 - `GET /api/health`
 - `GET /api/state` — the whole snapshot (model, models, system, services, engine, control, config, comfy, stt, door_traffic)

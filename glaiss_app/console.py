@@ -162,6 +162,15 @@ async def favicon():
                         headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/apple-touch-icon.png")
+async def apple_touch_icon():
+    """iPhone Home Screen shortcut icon (Safari's Add to Home Screen ignores
+    rel=icon and reads apple-touch-icon only). The OLD glass-bubble icon,
+    composited over the page background -- iOS paints PNG transparency black."""
+    return FileResponse(STATIC_DIR / "apple-touch-icon.png", media_type="image/png",
+                        headers={"Cache-Control": "no-cache"})
+
+
 @app.websocket("/ws")
 async def console_ws(ws: WebSocket):
     """Live console channel: the client only listens; the monitor pushes."""

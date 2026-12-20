@@ -17,6 +17,50 @@ flips, with the commit/deploy reference.
 
 (none open)
 
+## Open (2026-12-18 batch, Spec)
+
+## Fixed
+
+- **iPhone Home Screen shortcut has no GlAIss icon** — Safari's Add to
+  Home Screen reads only `apple-touch-icon`, and the page never declared
+  one (the 512px master wasn't even served). Ship the OLD glass-bubble
+  icon baked opaque over the page background as `/apple-touch-icon.png`
+  + head link. Live 2026-12-18 (dbf3df5): route serves 200 image/png, head
+  carries the link, playtest green. Spec must DELETE the old shortcut and
+  re-add it (iOS caches the icon at add time).
+
+- **Model slot wedged; GLM "loaded itself", unload and "load qfn" did nothing**
+  (Spec 2026-12-18: "it looked like something loaded glm somehow? I didn't
+  request it! ... I tried to unload that and it wouldn't unload ... then I tried
+  loading qfn. A few times. In different ways. Nothing worked till I restarted
+  glaiss") — root cause: `port-guard.py` waits 150 s for a dying predecessor to
+  release an engine's own port, but the engine units had no `TimeoutStartSec`,
+  so **systemd's 90 s default SIGTERM'd the guard mid-wait**
+  (`start-pre operation timed out`). `Restart=on-failure` + `RestartSec=30`
+  re-fired, the unit sat in `activating`, and port-guard refuses every other
+  engine while a sibling is `activating` — so one failed engine blocked all
+  loads, llama-swap reported only `upstream command exited prematurely`, and the
+  model was neither loaded nor unloadable. GLM was *requested* by client traffic
+  (door: `model swap requested` from two callers) and never once reached
+  `active`. Amplifier: each failed swap re-armed the door's 600 s hysteresis
+  hold, so retries parked. Fix: shared
+  `llpc/systemd/40-start-budget.conf` drop-in on all six engine units
+  (`TimeoutStartSec=3600`, `StartLimitBurst=8`/`600s`, installed + daemon-reload,
+  live slot never restarted); the door now **disarms the hold when the model it
+  swapped for never appears in llama-swap `/running`** (`WAITROOM_DISARM_SETTLE_S`,
+  run as a background task — the request path is cancellable, which is why the
+  same check hung in tests); diagnostics so a wedge names itself next time
+  (port-guard logs the holder as `comm:pid (age)`, `unit-keepalive.sh` dumps the
+  unit's failure result + journal tail into llama-swap's log);
+  `WAITROOM_BACKEND` corrected to the resident engine `:8088` (it pointed at
+  `:8085`, so the door answered `/health unavailable` and held fail-open traffic
+  against a dead port while the real engine was healthy). Also brought
+  `port-guard.py`, `unit-keepalive.sh`, `drain-gate.py`, `mpu_models.py` into
+  `llpc/` (they were box-only drift) and installed by `install.sh waitroom`.
+  Door suite 180/180 (6 new checks), pytest 117, live: door restarted,
+  `/health` ok on the loaded Abliterated model, registry check
+  `ok: 6 models, 5 text, ports 8085,8088,8086,8087,8089,8188`. Commit `2fe2dbc`.
+
 ## Open (2026-12-13 batch, Spec)
 
 - **[2026-12-15 batch] Queue/load/log cleanup** — Spec's asks
@@ -41,6 +85,66 @@ flips, with the commit/deploy reference.
   from being hammered. Status: PR open (`agent/issue-8`); console restart is
   Spec's call.
 
+- **Playtest long-name check went red on main** — it hard-counted exactly ONE
+  queue card containing "Abliterated", but the quant-agnostic rename
+  (2026-12-14) made the REAL model name carry that word too, so the live
+  queue legitimately shows two. The guarded rule (long names shrink, never
+  clip) was passing for both cards. The check now pins the synthetic card's
+  presence and asserts NONE of the long names clip.
+- **Prefill percent now climbs immediately: seeded from the model's average
+  prefill t/s** (Spec, issue #6, 2026-12-18) — Strata only publishes
+  `prompt_read` at 12,800-token boundaries, so the live card sat percent-less
+  (or snapped) through the cold window. A fresh reading phase now seeds the
+  extrapolator's read-rate with the loaded model's own `avg_prefill_tps`, so
+  the % moves from the first 100 ms tick; measured boundaries keep pulling the
+  seed toward reality (same EMA), and a model with no history stays exactly as
+  conservative as before (no fabricated rate). Engine numbers remain truth:
+  the 99% cap while reading and the 2.5 s freeze-on-silence are untouched.
+  Verified by extracting the patched extrapolator and running it in node
+  (seed 6000 t/s on a 40k prompt → `prefill · 15%` at +1 s; cap holds at 99;
+  null history seeds 0). Status: shipped (nightly agent); glaiss restart is
+  Spec's call.
+- **The Unload button could lie: API stop failed, WARN in the log, engine
+  kept serving** (Spec, issue #4, 2026-12-18) — the job trusted llama-swap's
+  `/api/models/unload` alone, and that teardown died with `stop signal failed:
+  exit status 1` (strata-swift, 2026-12-15 13:07) while the job moved on. The
+  job now *proves* the unload: polite API first, then the unit's own systemd
+  state; if the unit is still up it runs `sudo systemctl stop <unit>` (mpu
+  sudoers allows it) and waits for `inactive`/`failed`. A unit that stays up
+  FAILS the job with what both paths said — never a silent green. Row truth
+  gained the same arbiter: after the last engine stops, `/running` is empty
+  (not proof), so `inactive` on the model's unit now flips the row to
+  `unloaded` by itself; `unknown`/no-word keeps the door's answer. Job
+  deadline raised 180s → 330s so the honest settle-poll is never reaped as
+  stale. Status: shipped (nightly agent) — door units untouched; glaiss
+  restart is Spec's call.
+
+- **The outgoing model stayed `loaded` through a handoff** (Spec, issue #9,
+  2026-12-18) — the slot holds one engine: when B starts loading llama-swap
+  has already stopped A's, but the row truth came from the door's
+  last-served alone, so A claimed `loaded` for minutes over a dead engine
+  ("model A says loaded and model B says loading — it's not possible that A
+  is still loaded"). A row may now only claim `loaded` while its engine is
+  actually up: with a reachable, non-empty `/running` view the engine's own
+  word wins (A absent/not-ready → `unloaded`, same key normalization as the
+  page's `modelKey`). An unreachable or still-empty view is NOT proof of
+  absence (fresh boot / manual systemd start stay honest), so the door's
+  word survives there. Pinned by three monitor fixtures (handoff, dead
+  view, empty view) + name-normalization. Status: shipped (nightly agent);
+  console-side, glaiss restart is Spec's call.
+- **Logs tab: every row said "unknown" and sudo rows leaked the operator
+  user** (Spec, issue #7, 2026-12-18) — the collector read `UNIT`/
+  `SYSTEMD_UNIT`/`COMM`, but journalctl `-o json` carries `_SYSTEMD_UNIT` and
+  `_COMM`; on the live journal `SYSTEMD_UNIT` exists in **zero** records, so
+  every row fell through to the "unknown" placeholder and the llama-server
+  comm-routing never fired either. Rows now label their real service (suffix
+  stripped, display aliases kept) or ship an empty label — the placeholder is
+  banned by contract. sudo rows become `sudo: <COMMAND>` with the `<user> :`
+  prefix and TTY/PWD/USER preamble gone, and pam session open/close chatter is
+  dropped at the ring. `test_journal_labels.py` + a Logs-tab hygiene check in
+  the playtest pin it. Status: shipped (nightly agent) —
+  `install.sh waitroom --no-restart` not needed (console-side only); glaiss
+  restart is Spec's call.
 - **Model loads grew a card of their own — the switch probe is now invisible
   (issue #2)** (Spec, 2026-12-15; fixed 2026-12-18) — the queue strip showed a
   card for the booting engine itself. The card was the door's OWN machinery:

@@ -276,6 +276,42 @@ DLG_JS = """
 """
 
 
+# Issue #6 (2026-12-18): the prefill-% seed contract, driven through the
+# PAGE'S OWN extrapolator. Synthetic reading snapshot with avg history must
+# seed rateRead and produce a moving percent immediately; the same snapshot
+# without history must stay conservative (rate 0 -> plain percent-less card
+# until the first real boundary). Restores state.live before reporting.
+PREFILL_JS = """
+(() => {
+  const done = (o) => { document.documentElement.dataset.ptPrefill = JSON.stringify(o); };
+  try {
+    if (typeof anchorLive !== 'function' || typeof liveStatus !== 'function')
+      return done({ error: 'extrapolator not reachable in page world' });
+    const saved = state.live;
+    const s = { engine_live_state: 'reading',
+                engine_live_prompt_read: 0, engine_live_prompt_total: 40000,
+                engine_live_generated: null, engine_live_max_tokens: null,
+                engine_live_tok_s: null };
+    const savedData = state.data;
+    state.data = { models: [{ name: 'Prefill Test', avg_prefill_tps: 6000 }],
+                   model: { current_loaded_model: 'Prefill Test' } };
+    state.live = null;
+    anchorLive(s);
+    const seeded = (state.live || {}).rateRead;
+    const st1 = liveStatus(Date.now() + 1000);
+    state.data = { models: [{ name: 'Prefill Test', avg_prefill_tps: null }],
+                   model: { current_loaded_model: 'Prefill Test' } };
+    state.live = null;
+    anchorLive(s);
+    const unseeded = (state.live || {}).rateRead;
+    state.data = savedData;
+    state.live = saved;
+    done({ seeded, st1: st1 && st1.status, unseeded });
+  } catch (e) { done({ error: String(e) }); }
+})();
+"""
+
+
 def read_bridge(page, key, timeout=9000):
     page.wait_for_function(f"() => !!document.documentElement.dataset.{key}", timeout=timeout)
     val = page.evaluate(f"() => document.documentElement.dataset.{key}")
@@ -349,6 +385,20 @@ def run(url: str, out: Path) -> int:
         # PHASE 4 — the __autoplay hook: synthetic traffic through the REAL
         # render path; cards must be fixed-size and carry the 2-value contract.
         page.click('#ops-tabs [data-tab="logs"]')
+        # Issue #7 (2026-12-18) log hygiene: every row carries its real
+        # service label (never the 'unknown' placeholder the old collector
+        # printed), and no sudo line leaks the operator user or the
+        # TTY/PWD/USER preamble. Reads the LIVE log box after the tab click's
+        # own pollLogs() has landed.
+        page.wait_for_timeout(2500)
+        hy = page.evaluate("""() => {
+          const rows = [...document.querySelectorAll('#log-box .log')];
+          return { n: rows.length,
+                   unknown: rows.filter(r => ((r.querySelector('.unit')||{}).textContent||'').trim() === 'unknown').length,
+                   sudo_leak: rows.filter(r => /\\w+\\s*:\\s+.*PWD=.*USER=\\w+\\s*;\\s*COMMAND=/.test(r.textContent)).length };
+        }""")
+        check("no log line labeled 'unknown'", hy.get("unknown", 1) == 0, str(hy))
+        check("no sudo user/USER= preamble in log lines", hy.get("sudo_leak", 1) == 0, str(hy))
         page.add_script_tag(content=SYNTH_JS)
         synth = read_bridge(page, "ptSynth")
         page.screenshot(path=str(out / "04-desktop-synth-cards.png"))
@@ -366,8 +416,11 @@ def run(url: str, out: Path) -> int:
             check("cards fixed 320x52", all(c["w"] == 320 and c["h"] == 52 for c in all_cards),
                   str([(c["w"], c["h"]) for c in all_cards]))
             longs = [c for c in all_cards if "Abliterated" in c.get("nm_t", "")]
+            # The synthetic card plus the REAL Abliterated model (quant-agnostic
+            # rename 2026-12-14 means the live name carries "Abliterated" too —
+            # pin the synthetic's presence, then assert NONE of them clip).
             check("long model names shrink to fit, never clip",
-                  len(longs) == 1 and all(
+                  any(c["nm_t"].startswith("Playtest Model Ccissimax") for c in longs) and all(
                       c["nm_sw"] <= c["nm_cw"] + 1 and float(c["nm_fs"].rstrip("px")) <= 12
                       for c in longs),
                   str([[c["nm_t"], c["nm_sw"], c["nm_cw"], c["nm_fs"]] for c in longs])[:220])
@@ -460,6 +513,23 @@ def run(url: str, out: Path) -> int:
         else:
             check("in-page dialogs open/close and resolve like the native ones",
                   dlg.get("ok"), str(dlg))
+
+        # PHASE 4d — issue #6 (2026-12-18): prefill % seeds from the model's
+        # average prefill t/s, driven through the page's own extrapolator.
+        page.add_script_tag(content=PREFILL_JS)
+        prefill = read_bridge(page, "ptPrefill")
+        if prefill.get("error"):
+            check("prefill-seed hook", False, prefill["error"])
+        else:
+            check("prefill % seeds from avg_prefill_tps",
+                  abs((prefill.get("seeded") or 0) - 6000) < 1, str(prefill))
+            check("seeded reading card shows a moving percent",
+                  (prefill.get("st1") or "").startswith("prefill")
+                  and "%" in (prefill.get("st1") or "")
+                  and any(c.isdigit() for c in prefill.get("st1") or ""),
+                  str(prefill.get("st1")))
+            check("no history seeds nothing (stays conservative)",
+                  prefill.get("unseeded") == 0, str(prefill.get("unseeded")))
 
         ctx.close()
 
