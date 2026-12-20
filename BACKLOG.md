@@ -554,5 +554,9 @@ Swept past sessions for GlAIss asks that never completed:
   only, fresh-vs-cached time split by least squares on (Δprompt_ms, fresh,
   cached) pairs. Legacy `cost` dicts without observed-window sums migrate to
   fresh (their Wh had no paired time base). Tested on the one loaded Qwen only
-  (Spec's scope); 135 console tests + 180/180 door + playtest `failures: []`.
+  (Spec's scope); 135 console tests + door 180/180 + playtest `failures: []`.
   Status: fixed in this commit (deployed `install.sh web`).
+- **Say "power", not "wall"** (Spec follow-up same day). Tile `wall` →
+  `power`, chart `Power at the wall` → `Power`; UI contract now forbids any
+  visible "wall" wording (internal `wall_w` JSON keys stay, hidden). Status:
+  fixed, commit `e1e45d0`, deployed.
