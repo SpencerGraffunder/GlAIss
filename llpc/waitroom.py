@@ -52,8 +52,10 @@ Every "which model does the box want" chain — this module's default naming
 for name-less requests, current-model.sh, the keep-warm backstop and the
 slot watchdog — prefers that file over the intent TTL and the default-model
 file, so an idle box never drifts back to the default model on its own.
-Nothing here unloads anything on a timer; a swap happens only when a request
-nAMES a different model (ttl: 0 in config.yaml).
+Nothing here unloads anything on a timer — with ONE exception (Spec
+2026-12-23): the idle-park loop unloads the text model after
+WAITROOM_IDLE_UNLOAD_S with no generated request (0 = off). Swaps still
+happen only when a request NAMES a different model (ttl: 0 in config.yaml).
 
 5. IMAGE-JOB PROTECTION (Spec 2026-11-06) — while a NON-text member (Comfy
    Studio) holds the llama-swap group, text requests WAIT (WAITROOM_WAIT_S
@@ -143,6 +145,12 @@ INTENT_FILE = os.environ.get(
     "WAITROOM_INTENT_FILE", "/home/graffunder/llama-swap/waitroom-intent")
 INTENT_TTL_S = float(os.environ.get("WAITROOM_INTENT_TTL_S", "43200"))
 CONTEXT_LEN = int(os.environ.get("WAITROOM_CONTEXT", "262144"))
+# --- idle park (Spec 2026-12-23) -----------------------------------------
+# Park the slot after this many seconds with NO generated request through
+# the door, so a resident model stops burning the cards' ~120 W idle. 0 =
+# off; the model-waitroom unit sets 3600 via 50-idle-unload.conf.
+IDLE_UNLOAD_S = float(os.environ.get("WAITROOM_IDLE_UNLOAD_S", "0"))
+IDLE_UNLOAD_CHECK_S = float(os.environ.get("WAITROOM_IDLE_UNLOAD_CHECK_S", "60"))
 # --- GlAIss virtual model (Spec 2026-12-10) ------------------------------
 # Clients may name "GlAIss" to ride WHICHEVER text model is loaded when the
 # request reaches the front of the queue: it never arms a swap, never writes
@@ -810,6 +818,130 @@ class SwapState:
 
 
 # -------------------------------------------------------------------- arbiter
+
+# ---------------------------------------------------------- idle park -----
+# Spec 2026-12-23: "unload the model after 1 hour of no generation; make
+# sure that same model loads again when a new request comes in." Parking is
+# the console Unload button's own path (llama-swap unload API + manual-
+# control), but written with NO suppression deadline: the keep-warm backstop
+# stays down until something is loaded again, so the box stays dark all
+# night instead of re-warming when a 900 s window lapses. Stickiness is
+# untouched — last-model still names what the box wants, and llama-swap
+# loads on demand — so the next request (named, or a GlAIss ride through
+# current-model) gets the SAME model back behind the boot timer. Model
+# locks suppress parking (a lock promises that model stays ready).
+
+_last_gen_at = time.time()
+_park_fail_until = 0.0
+
+
+def note_generation() -> None:
+    """A real generation request passed through the door."""
+    global _last_gen_at
+    _last_gen_at = time.time()
+
+
+def last_generation_at() -> float:
+    return _last_gen_at
+
+
+def idle_park_decision(*, now, last_gen, idle_s, loaded, inflight, waiting,
+                       held, hold_left, lock_present) -> str:
+    """Pure: '' when the box must stay as it is, 'idle' when it may park.
+    Everything busy blocks a park: in-flight, queued, or door-held requests
+    (held PROBE entries excluded — machinery is not traffic), the swap
+    hysteresis hold, a model lock, or a slot that is already empty."""
+    if idle_s <= 0 or loaded is None or lock_present:
+        return ""
+    if now - last_gen < idle_s:
+        return ""
+    if inflight or waiting or held:
+        return ""
+    if hold_left > 0:
+        return ""
+    return "idle"
+
+
+def _first_api_key():
+    """First apiKeys: entry of the llama-swap config — the same loader rule
+    keep-default-warm.sh uses after 2026-12-08 (NEVER grep 'strata-': the
+    key rotation made that a 12-char prefix and a permanent 401)."""
+    try:
+        with open("/home/graffunder/llama-swap/config.yaml") as f:
+            in_keys = False
+            for line in f:
+                if re.match(r"^\s*apiKeys:\s*$", line):
+                    in_keys = True
+                    continue
+                if in_keys:
+                    m = re.match(r"^\s*-\s*[\"']?([^\"'\s]+)[\"']?\s*$", line)
+                    if m:
+                        return m.group(1)
+                    if line.strip():
+                        break
+    except Exception:
+        pass
+    return None
+
+
+async def idle_park_once(app) -> str:
+    """One park check. Returns '' for no action, else a line to log."""
+    global _park_fail_until
+    now = time.time()
+    if IDLE_UNLOAD_S <= 0 or now < _park_fail_until:
+        return ""
+    st: SwapState = app["swap"]
+    arb = app.get("arb")
+    await st.refresh()
+    snap = arb.snapshot() if arb is not None else {}
+    waiters = snap.get("waiting")
+    if idle_park_decision(
+            now=now, last_gen=_last_gen_at, idle_s=IDLE_UNLOAD_S,
+            loaded=st.loaded_text,
+            inflight=int(snap.get("inflight") or 0),
+            waiting=len(waiters) if isinstance(waiters, list) else int(waiters or 0),
+            held=sum(1 for h in held_snapshot() if not h.get("probe")),
+            hold_left=st.hold_remaining(),
+            lock_present=bool(control_lock_payload())) != "idle":
+        return ""
+    model = st.loaded_text
+    key = _first_api_key()
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    url = f"{SWAP}/api/models/unload/{quote(model, safe='')}"
+    try:
+        async with app["session"].post(
+                url, headers=headers,
+                timeout=ClientTimeout(total=30)) as resp:
+            ok = resp.status < 300
+            detail = (await resp.text())[:200]
+    except Exception as e:
+        ok, detail = False, str(e)
+    if not ok:
+        _park_fail_until = now + 600.0
+        emit_glaiss_event("idle_unload_failed", model=model, error=detail)
+        return f"idle-park: unload of {model!r} FAILED ({detail}); backing off 10 min"
+    if mctl is not None:
+        try:
+            mctl.write_manual(mode="manual", suppress_s=None,
+                              lock_model=None, updated_by="waitroom:idle-park")
+        except Exception as e:
+            log.warning("idle-park manual write failed: %s", e)
+    note_generation()   # never re-fire while the slot settles to empty
+    emit_glaiss_event("idle_unload", model=model, idle_s=IDLE_UNLOAD_S)
+    return (f"idle-park: unloaded {model!r} after {IDLE_UNLOAD_S:.0f}s with no "
+            f"generation; the next request reloads the same model")
+
+
+async def idle_park_loop(app) -> None:
+    while True:
+        try:
+            line = await idle_park_once(app)
+            if line:
+                log.info("%s", line)
+        except Exception as e:
+            log.warning("idle-park check failed: %s", e)
+        await asyncio.sleep(IDLE_UNLOAD_CHECK_S)
+
 
 class QueueTimeout(Exception):
     """A queued request ran out of patience while another model held the slot,
@@ -1694,6 +1826,10 @@ async def handle(req: web.Request) -> web.StreamResponse:
                                        "object with a model field",
                            "type": "invalid_request_error"}},
                 status=400)
+        # The idle clock: a delivered generation resets it; the swap-to.sh
+        # probe is machinery, not traffic (same rule as the /queue tags).
+        if not is_swap_probe(body):
+            note_generation()
         try:
             up = await backend_up(session)
             route, fwd_body = await decide(st, body, backend_up_now=up)
@@ -2052,9 +2188,16 @@ async def on_startup(app: web.Application) -> None:
              "port, cap %.0fs, quantum %.0fs/%d)",
              os.environ.get("WAITROOM_PORT", "8080"), SWAP, WAIT_S,
              QUANTUM_S, QUANTUM_N)
+    if IDLE_UNLOAD_S > 0:
+        app["idle_park_task"] = asyncio.create_task(idle_park_loop(app))
+        log.info("idle-park armed: unload after %.0fs with no generation "
+                 "(Spec 2026-12-23)", IDLE_UNLOAD_S)
 
 
 async def on_cleanup(app: web.Application) -> None:
+    task = app.get("idle_park_task")
+    if task is not None:
+        task.cancel()
     await app["session"].close()
 
 
