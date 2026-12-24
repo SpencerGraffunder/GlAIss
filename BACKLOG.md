@@ -560,3 +560,18 @@ Swept past sessions for GlAIss asks that never completed:
   `power`, chart `Power at the wall` → `Power`; UI contract now forbids any
   visible "wall" wording (internal `wall_w` JSON keys stay, hidden). Status:
   fixed, commit `e1e45d0`, deployed.
+
+## 2026-12-24
+
+- **Buttons greyed out while a model loads/unloads** (Spec, issue #19) —
+  `syncJobBadge` disabled EVERY `.mini` button whenever any control job was
+  queued or running, so Load/Unload/window-`set`/`reset` all died for the whole
+  load or unload. Spec's rule: those buttons are a direct `systemctl start` /
+  `stop` against that model's OWN unit, which is independent of whatever
+  request happens to be streaming — and switching models mid-load is exactly
+  when he reaches for them. The blanket disable is gone; the job list now drives
+  the header badge only. The one disable that stays is per-row and earned: an
+  `unlisted` model has no unit to start (`modelActions`). Pinned by
+  `test_model_buttons_stay_clickable_while_a_job_runs` (console 136, door
+  180/180). Status: PR open (`agent/issue-19`); console-side only — `install.sh
+  web` stages it, the glaiss restart is Spec's call.

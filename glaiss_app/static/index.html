@@ -635,7 +635,7 @@ function renderMonitor(d) {
   state.doorOk = !!col.waitroom?.ok;
   // Adopt the server's job list on EVERY poll: a websocket control_job event
   // can be missed (reconnect / console restart), and a stale 'running' job
-  // keeps every Load/Unload button disabled forever. Server truth wins.
+  // keeps the badge lying. Server truth wins. (Issue #19: badge only.)
   if (d.control && Array.isArray(d.control.jobs)) state.jobs = d.control.jobs;
   const unloadJob = (state.jobs||[]).find(j => j.action==='unload' && ['queued','running'].includes(j.status)
     && j.model === (m.current_loaded_model||m.loaded_model));
@@ -864,7 +864,14 @@ function syncJobBadge(){
   const badgeEl=$('job-badge');
   if (running) { badgeEl.textContent=`${running.action} ${running.model||''} · ${running.status}`; badgeEl.classList.add('show'); }
   else badgeEl.classList.remove('show');
-  document.querySelectorAll('.mini').forEach(x=>x.disabled=!!running);
+  // Issue #19 (Spec 2026-12-24): the badge reports what the door is doing, but
+  // it must NOT grey the table out. Load/Unload/set/reset are a direct
+  // systemctl start/stop against that model's OWN unit — a different
+  // machine-level action from whatever request happens to be streaming — so
+  // they stay clickable while a job runs. The old blanket '.mini' disable
+  // killed every button for the whole load/unload, which is exactly when Spec
+  // wants to switch models. The only disable left is per-row and for a real
+  // reason: an unlisted model has no unit to start (see modelActions).
 }
 
 async function post(path,body){ const r=await fetch(path,{method:'POST',credentials:'include',headers:{'content-type':'text/plain;charset=UTF-8'},body:JSON.stringify(body||{})}); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d?.error?.message||d?.detail||r.statusText); renderJobs(d.job?[d.job]:state.jobs); setTimeout(poll,300); return d; }
