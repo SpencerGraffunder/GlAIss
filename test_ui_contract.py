@@ -735,3 +735,23 @@ def test_log_rows_carry_a_real_service_or_no_label():
         "journalctl -o json names the unit _SYSTEMD_UNIT; reading UNIT alone " \
         "silently labels everything unknown (live-journal confirmed 2026-12-18)"
     assert '"graffunder"' not in journal
+
+
+def test_model_buttons_stay_clickable_while_a_job_runs():
+    """Issue #19 (Spec 2026-12-24): Load/Unload/set/reset are a direct
+    systemctl start/stop against that model's OWN unit, so a request streaming
+    through the door must never grey them out — switching models mid-load is
+    exactly when Spec reaches for them. The old blanket '.mini' disable in
+    syncJobBadge killed every button for the whole job. The job list still
+    drives the header BADGE (its only job now), and the one legitimate per-row
+    disable stays: an unlisted model has no unit to start."""
+    html, js = _html_and_js()
+    assert "querySelectorAll('.mini')" not in js, \
+        "the blanket disable is back — a running job must not grey out the buttons"
+    assert "x.disabled=!!running" not in js, \
+        "syncJobBadge must not disable buttons any more (issue #19)"
+    badge = js.split("function syncJobBadge")[1].split("async function post")[0]
+    assert "job-badge" in badge, \
+        "the running-job badge still reports what the door is doing"
+    assert "const dis=x.unlisted?'disabled':''" in js, \
+        "the per-row unlisted disable stays — that model has no unit to start"
