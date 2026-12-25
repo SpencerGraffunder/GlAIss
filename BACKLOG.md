@@ -560,3 +560,11 @@ Swept past sessions for GlAIss asks that never completed:
   `power`, chart `Power at the wall` → `Power`; UI contract now forbids any
   visible "wall" wording (internal `wall_w` JSON keys stay, hidden). Status:
   fixed, commit `e1e45d0`, deployed.
+
+## Open (2026-12-25 batch, Spec)
+
+- **Requests table (issue #18)** — partial: the table layout is shipped (new
+  Requests tab, queue-strip hidden), but the cancel button and per-request
+  "new tokens" column require a door-side API endpoint. Status: **partial PR
+  open** (agent/issue-18). Next: add POST /cancel to waitroom.py, expose
+  per-request prompt_total/reused_tokens, wire the cancel button.
