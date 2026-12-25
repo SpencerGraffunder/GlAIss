@@ -735,3 +735,27 @@ def test_log_rows_carry_a_real_service_or_no_label():
         "journalctl -o json names the unit _SYSTEMD_UNIT; reading UNIT alone " \
         "silently labels everything unknown (live-journal confirmed 2026-12-18)"
     assert '"graffunder"' not in journal
+
+
+def test_requests_tab_replaces_queue_strip():
+    """Issue #18 (2026-12-25): the horizontal card queue is replaced by a
+    Requests tab with a table. The tab button, table, and render function
+    must all exist; the old queue-strip is hidden (display:none) but its
+    elements stay in the DOM so the existing render loop doesn't break."""
+    html, js = _html_and_js()
+    # Tab button exists
+    assert 'data-tab="requests"' in html, "Requests tab button missing"
+    assert 'id="request-count"' in html, "request-count badge missing"
+    # Table pane exists
+    assert 'id="pane-requests"' in html, "Requests tab pane missing"
+    assert 'id="requests-table"' in html, "requests-table element missing"
+    assert 'id="requests-body"' in html, "requests-body tbody missing"
+    assert 'id="requests-empty"' in html, "requests-empty message missing"
+    # Render function exists
+    assert "function renderRequestsTable" in js, "renderRequestsTable function missing"
+    # Called from renderMonitor
+    assert "renderRequestsTable(m)" in js, "renderRequestsTable not called from renderMonitor"
+    # Queue-strip is hidden but elements remain
+    assert 'id="queue-strip" style="display:none"' in html, \
+        "queue-strip must be hidden (display:none) but keep its elements"
+    assert 'id="queue-boxes"' in html, "queue-boxes element must remain for the old render loop"

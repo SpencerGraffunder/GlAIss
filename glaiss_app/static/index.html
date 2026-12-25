@@ -161,7 +161,7 @@
   </div>
 </header>
 
-<section id="queue-strip">
+<section id="queue-strip" style="display:none">
   <div class="qs-title" id="queue-title">waitroom queue</div>
   <div class="qboxes" id="queue-boxes"></div>
   <span id="queue-hint">nothing generating or queued</span>
@@ -170,6 +170,7 @@
 <main id="ops">
   <div id="ops-tabs">
     <button class="tab active" data-tab="models">Models <span class="tab-count" id="model-count"></span></button>
+    <button class="tab" data-tab="requests">Requests <span class="tab-count" id="request-count"></span></button>
     <button class="tab" data-tab="services">Services <span class="tab-count" id="service-count"></span></button>
     <button class="tab" data-tab="logs">Logs</button>
     <button class="tab" data-tab="metrics">Metrics</button>
@@ -191,6 +192,26 @@
           <table><thead><tr><th>Model</th><th>Engine</th><th>State</th><th title="All-time average prefill/decode speed for this model (whole t/s), measured across every run the console has watched and persisted — shown even while the model is unloaded. Reset forgets the history and starts fresh.">Avg speed</th><th title="Electricity cost per million tokens (smart-plug measurement x $0.13/kWh), API-style: in = fresh prompt tokens, cch = cache-loaded prompt tokens, out = generated tokens. Charged only while the model's engine worked.">Cost/M tok</th><th title="On = the waitroom may load this model by itself when a request asks for it. Off = a request naming it waits in the queue until you turn it back on or load it by hand.">On demand</th><th title="Daily window during which the waitroom may load this model. Outside it, requests park and run when the window opens.">Window</th><th>Actions</th></tr></thead><tbody id="models-body"></tbody></table>
         </section>
       </div>
+    </div>
+    <div class="tabpane" id="pane-requests">
+      <section class="panel">
+        <h3>Request queue</h3>
+        <table id="requests-table">
+          <thead>
+            <tr>
+              <th title="The model this request asked for.">Model</th>
+              <th title="Where the request is right now: queued (waiting for a slot), holding (the door is settling a recent swap), loading (the model's engine is starting up), prefill (the engine is reading the prompt), generating (the engine is producing tokens), or done.">Status</th>
+              <th title="How long this request has been in its current status. Resets when the status changes.">Time in status</th>
+              <th title="How long ago the request arrived at the door.">Arrived</th>
+              <th title="The total prompt length in tokens (cached + fresh).">Prompt tokens</th>
+              <th title="Tokens that must be recomputed (not already in the engine's KV cache). Shown in red when this is 90% or more of the prompt — a cold start.">New tokens</th>
+              <th title="Cancel the request. The row stays but the request never reaches the model.">Action</th>
+            </tr>
+          </thead>
+          <tbody id="requests-body"></tbody>
+        </table>
+        <div id="requests-empty" class="small" style="padding:20px;text-align:center;color:var(--dim)">No requests yet.</div>
+      </section>
     </div>
     <div class="tabpane" id="pane-services">
       <section class="panel"><h3>journalctl services monitored on the CLI</h3><table><thead><tr><th>Service</th><th>State</th><th class="num">PID</th><th class="num">CPU</th><th class="num">RSS</th><th class="num">VRAM</th><th class="num">Err/Warn</th><th>Last log</th></tr></thead><tbody id="services-body"></tbody></table></section>
@@ -589,6 +610,161 @@ function renderQueue(m) {
   $('queue-hint').style.display = boxes.length ? 'none' : '';
 }
 setInterval(() => { if (state.data) renderQueue(state.data.model || {}); }, 1000);
+setInterval(() => { if (state.data) renderRequestsTable(state.data.model || {}); }, 1000);
+
+// ---- Requests table (issue #18) ------------------------------------------------
+// Consolidates all request sources (engine-active, engine-queued, door-held,
+// waiting, done) into a single table in the Requests tab. The old queue-strip
+// cards are hidden; this table replaces them with more detail.
+// NOTE: Per-request "new tokens" (prompt_total - reused) and the cancel button
+// require door-side API changes — see BACKLOG.md. For now, new tokens shows
+// "—" and the cancel button is disabled with a tooltip.
+function renderRequestsTable(m) {
+  const now = Date.now() / 1000;
+  const rows = [];
+  const es = engineSplit(m);
+  const boot = bootingModels(m);
+  const loadedKey = modelKey(es.loaded);
+  const engineOk = (((state.data || {}).collectors || {}).engine || {}).ok === true;
+
+  // 1. Engine-active requests (in a serving slot)
+  es.activeIdx.forEach(i => {
+    const r = es.reqs[i];
+    if (r.probe) return;
+    const isLive = i === es.liveTarget;
+    let status = 'generating';
+    let statusTitle = 'The engine is producing tokens for this request.';
+    if (isLive && (state.data?.system?.engine_live_state === 'reading')) {
+      status = 'prefill';
+      statusTitle = 'The engine is reading the prompt (computing the KV cache).';
+    }
+    rows.push({
+      model: r.model || m.active || '—',
+      status: status,
+      statusTitle: statusTitle,
+      timeInStatus: r.since_s != null ? fmt(r.since_s, 's') : '—',
+      arrived: '—',
+      promptTokens: r.prompt_tokens_est != null ? r.prompt_tokens_est : '—',
+      newTokens: '—',
+      canCancel: false,
+      cancelTitle: 'Cancel requires a door-side API endpoint (follow-up).'
+    });
+  });
+
+  // 2. Engine-queued requests (admitted but waiting for a slot)
+  es.reqs.forEach((r, i) => {
+    if (r.probe || es.activeIdx.includes(i)) return;
+    const k = modelKey(r.model || m.active);
+    let status = 'queued';
+    let statusTitle = 'Waiting for a serving slot at the engine.';
+    if (boot.has(k)) {
+      status = 'loading model';
+      statusTitle = "This model's engine is starting up. The request runs as soon as it's ready.";
+    }
+    rows.push({
+      model: r.model || m.active || '—',
+      status: status,
+      statusTitle: statusTitle,
+      timeInStatus: r.since_s != null ? fmt(r.since_s, 's') : '—',
+      arrived: '—',
+      promptTokens: r.prompt_tokens_est != null ? r.prompt_tokens_est : '—',
+      newTokens: '—',
+      canCancel: false,
+      cancelTitle: 'Cancel requires a door-side API endpoint (follow-up).'
+    });
+  });
+
+  // 3. Door-held requests (hysteresis park or engine-down wait)
+  (m.held_requests || []).forEach(h => {
+    if (h.probe) return;
+    const status = h.phase === 'hold' ? 'holding' : 'waiting for slot';
+    const statusTitle = h.phase === 'hold'
+      ? 'The door is holding this request while a recent model swap settles.'
+      : 'The engine is down or busy. The request waits at the door.';
+    rows.push({
+      model: h.model || '—',
+      status: status,
+      statusTitle: statusTitle,
+      timeInStatus: h.waited_s != null ? fmt(h.waited_s, 's') : '—',
+      arrived: '—',
+      promptTokens: h.prompt_tokens_est != null ? h.prompt_tokens_est : '—',
+      newTokens: '—',
+      canCancel: false,
+      cancelTitle: 'Cancel requires a door-side API endpoint (follow-up).'
+    });
+  });
+
+  // 4. Waiting queue (requests at the door, not yet admitted)
+  (m.waiting || []).forEach(w => {
+    if (w.probe) return;
+    const status = w.blocked ? 'blocked' : 'queued';
+    const statusTitle = w.blocked
+      ? 'This model cannot load right now (On demand is off or the clock is outside its window).'
+      : 'Waiting at the door for a slot.';
+    rows.push({
+      model: w.virtual || w.model || '—',
+      status: status,
+      statusTitle: statusTitle,
+      timeInStatus: w.waited_s != null ? fmt(w.waited_s, 's') : '—',
+      arrived: '—',
+      promptTokens: w.prompt_tokens_est != null ? w.prompt_tokens_est : '—',
+      newTokens: '—',
+      canCancel: false,
+      cancelTitle: 'Cancel requires a door-side API endpoint (follow-up).'
+    });
+  });
+
+  // 5. Recently done (last 60s)
+  state.done.forEach(x => {
+    if (m && m.active && m.inflight > 0 && m.active === x.model) return;
+    rows.push({
+      model: x.model || '—',
+      status: 'done',
+      statusTitle: 'This request finished.',
+      timeInStatus: '—',
+      arrived: Math.max(0, Math.round(now - x.at)) + 's ago',
+      promptTokens: '—',
+      newTokens: '—',
+      canCancel: false,
+      cancelTitle: ''
+    });
+  });
+
+  // Render the table
+  const tbody = $('requests-body');
+  const empty = $('requests-empty');
+  const count = $('request-count');
+  if (!tbody) return;
+
+  tbody.innerHTML = '';
+  if (rows.length === 0) {
+    empty.style.display = '';
+    $('requests-table').style.display = 'none';
+    if (count) count.textContent = '';
+    return;
+  }
+
+  empty.style.display = 'none';
+  $('requests-table').style.display = '';
+  if (count) count.textContent = rows.length;
+
+  rows.forEach(r => {
+    const tr = document.createElement('tr');
+    const cancelBtn = r.canCancel
+      ? `<button class="ghost" style="padding:2px 8px;font-size:10px">×</button>`
+      : `<button class="ghost" disabled style="padding:2px 8px;font-size:10px;opacity:0.4" title="${esc(r.cancelTitle)}">×</button>`;
+    tr.innerHTML = `
+      <td>${esc(r.model)}</td>
+      <td title="${esc(r.statusTitle)}">${esc(r.status)}</td>
+      <td class="num">${esc(r.timeInStatus)}</td>
+      <td class="num">${esc(r.arrived)}</td>
+      <td class="num">${esc(String(r.promptTokens))}</td>
+      <td class="num">${esc(String(r.newTokens))}</td>
+      <td>${cancelBtn}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
 
 function badge(x,cls,text){ return `<span class="badge ${cls}">${esc(text??x)}</span>`; }
 
@@ -667,6 +843,7 @@ function renderMonitor(d) {
   // Click copies the OpenAI-style base URL.
   $('proxy-endpoint').textContent = m.proxy_endpoint || '—';
   renderQueue(m);
+  renderRequestsTable(m);
   renderGpuCards(d); renderTraffic(d); renderComfy(d); renderStt(d);
   // Jobs first: a running load/unload job must be in state.jobs before the
   // catalog renders, so "loading"/"unloading" shows on the same poll it starts.
